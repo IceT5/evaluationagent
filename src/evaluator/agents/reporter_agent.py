@@ -1097,6 +1097,21 @@ class ReporterAgent(BaseAgent):
             font-weight: 600;
             color: var(--dark);
         }
+        /* 使用 ::before 伪元素在小标题前添加间距，保持小标题和冒号在同一行 */
+        .workflow-card-body strong::before {
+            content: "";
+            display: block;
+            height: 20px;
+        }
+        /* 第一个小标题不需要间距 */
+        .workflow-card-body > strong:first-child::before {
+            display: none;
+        }
+        /* 紧跟在 h3/h4 后的小标题使用较小的间距 */
+        .workflow-card-body h3 + strong::before,
+        .workflow-card-body h4 + strong::before {
+            height: 8px;
+        }
         .workflow-card pre {
             background: #1e1e1e;
             color: #d4d4d4;
