@@ -1094,16 +1094,8 @@ class ReporterAgent(BaseAgent):
         }
         .workflow-card-body.collapsed { display: none; }
         .workflow-card-body strong {
-            display: block;
-            margin-top: 16px;
-            margin-bottom: 4px;
             font-weight: 600;
             color: var(--dark);
-        }
-        .workflow-card-body > strong:first-child,
-        .workflow-card-body h3 + strong,
-        .workflow-card-body h4 + strong {
-            margin-top: 8px;
         }
         .workflow-card pre {
             background: #1e1e1e;
@@ -2392,8 +2384,14 @@ class ReporterAgent(BaseAgent):
         html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
         html = re.sub(r'\*(.+?)\*', r'<em>\1</em>', html)
 
-        # 确保子标题后的冒号和括号内容保持在同一行，只在冒号后是换行时才添加<br>
-        # 匹配：<strong>xxx</strong>(可选括号):换行 → 替换为：<strong>xxx</strong>(可选括号):<br>换行
+        # 在小标题前添加换行（用于间距），但保持冒号和内容在正确位置
+        # 1. 先在小标题前添加 <br>（如果前面有内容）
+        html = re.sub(
+            r'([^\n])\n(<strong>(?:目的|包含的Job|触发条件|执行步骤|依赖关系|关键步骤|输入参数|输出结果)</strong>)',
+            r'\1<br>\n<br>\n\2',
+            html
+        )
+        # 2. 只在冒号后是换行时才添加<br>
         html = re.sub(
             r'<strong>(目的|包含的Job|触发条件|执行步骤|依赖关系|关键步骤|输入参数|输出结果)</strong>(\（[^)]*?\）)?:\n',
             r'<strong>\1</strong>\2:<br>\n',
