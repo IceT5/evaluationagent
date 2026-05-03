@@ -1222,22 +1222,14 @@ class LLMInvocationAgent(BaseAgent):
 
         print(f"  [Hybrid] 混合模式：{len(prompts)} 个批次（静态 Prompt + 可选 Tool Use）")
 
-        # 创建工具集
-        from evaluator.skills.ci_analyzer.cicd_tools import CICDToolkit
-        toolkit = CICDToolkit(ci_data, project_path=project_path)
-        tools = toolkit.get_tools()
-
-        # 为每个 prompt 添加工具使用说明
-        tool_instructions = self._generate_tool_instructions()
-
         # 并发处理每个批次
         def create_task(prompt_data: Dict[str, Any], index: int, total: int):
             def task():
                 return self._two_stage_batch_call_single(
                     prompt_data['content'],
                     prompt_data['path'],
-                    tools,
-                    tool_instructions,
+                    ci_data,
+                    project_path,
                     index,
                     total,
                     prompt_data.get('meta', {}),
@@ -1282,8 +1274,8 @@ class LLMInvocationAgent(BaseAgent):
         self,
         prompt: str,
         prompt_path: str,
-        tools: List,
-        tool_instructions: str,
+        ci_data: Dict[str, Any],
+        project_path: str,
         index: int,
         total: int,
         batch_meta: Dict[str, Any] = None,
@@ -1293,8 +1285,8 @@ class LLMInvocationAgent(BaseAgent):
         Args:
             prompt: 静态 prompt 内容
             prompt_path: prompt 文件路径
-            tools: 工具列表
-            tool_instructions: 工具使用说明
+            ci_data: CI/CD 数据（用于延迟创建工具）
+            project_path: 项目路径（用于延迟创建工具）
             index: 当前批次索引
             total: 总批次数
             batch_meta: 批次元数据（包含 tool_requirement）
@@ -1334,6 +1326,12 @@ class LLMInvocationAgent(BaseAgent):
                         print(f"  [TwoStage-{index}/{total}]   原因: {', '.join(reasons)}")
 
                     try:
+                        # 延迟创建工具：只在需要 Phase B 时才创建
+                        from evaluator.skills.ci_analyzer.cicd_tools import CICDToolkit
+                        toolkit = CICDToolkit(ci_data, project_path=project_path)
+                        tools = toolkit.get_tools()
+                        tool_instructions = self._generate_tool_instructions()
+
                         max_iterations = config.batch_tool_use_max_iterations if (HAS_CONFIG and config) else 15
                         timeout = config.batch_tool_use_timeout if (HAS_CONFIG and config) else 300
 
