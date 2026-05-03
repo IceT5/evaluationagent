@@ -313,21 +313,24 @@ class ResultMergingAgent(BaseAgent):
         """合并多个 LLM 响应"""
         successful = [r for r in responses if r.get('success')]
         failed = [r for r in responses if not r.get('success')]
-        
+
         if failed:
             print(f"  [Merge] {len(failed)} 个任务失败")
             for f in failed:
                 name = Path(f.get('prompt_path', 'unknown')).name
                 print(f"    - {name}: {f.get('error', 'unknown')}")
-        
+
         if not successful:
             raise RuntimeError(f"所有 {len(failed)} 个 LLM 调用都失败")
-        
+
         successful.sort(key=lambda x: x.get('index', 0))
-        
+
+        if any(r.get('merge_strategy') == 'layered' for r in successful):
+            return self._merge_layered(successful, ci_data_path, key_configs)
+
         if len(successful) == 1:
             return successful[0]['response']
-        
+
         overview_response = None
         detail_responses = []
         script_responses = []
@@ -349,6 +352,88 @@ class ResultMergingAgent(BaseAgent):
             return successful[0]['response']
         else:
             return self._merge_detail_responses(detail_responses)
+
+    def _merge_layered(
+        self,
+        responses: List[Dict[str, Any]],
+        ci_data_path: str = "",
+        key_configs: Optional[List[Dict[str, str]]] = None,
+    ) -> str:
+        """分层合并：静态主链 + tool 增量补证。"""
+        static_like = []
+        tool_augmented = []
+
+        for r in responses:
+            prompt_name = Path(r['prompt_path']).name
+            static_text = r.get('static_response') or r.get('response', '')
+            if 'main' in prompt_name:
+                static_like.append({'kind': 'main', 'text': static_text})
+            elif 'script' in prompt_name:
+                static_like.append({'kind': 'script', 'text': static_text})
+            else:
+                static_like.append({'kind': 'detail', 'text': self._strip_batch_summary_sections(static_text)})
+
+            if r.get('tool_response'):
+                tool_augmented.append({
+                    'prompt_path': r.get('prompt_path', ''),
+                    'tools_used': [t.get('tool') for t in r.get('tool_call_history', [])],
+                    'tool_call_count': r.get('tool_call_count', 0),
+                    'diagnostics': r.get('diagnostics', []),
+                    'content': r.get('tool_response', ''),
+                })
+
+        overview_response = next((x['text'] for x in static_like if x['kind'] == 'main'), None)
+        detail_responses = [x['text'] for x in static_like if x['kind'] == 'detail']
+        script_responses = [x['text'] for x in static_like if x['kind'] == 'script']
+
+        if overview_response and (detail_responses or script_responses):
+            base = self._merge_overview_and_details(
+                overview_response, detail_responses, ci_data_path, key_configs, script_responses
+            )
+            if detail_responses:
+                base = self._inject_detail_blocks(base, detail_responses)
+        elif len(static_like) == 1:
+            base = static_like[0]['text']
+        else:
+            base = self._merge_detail_responses(detail_responses)
+
+        if not tool_augmented:
+            return base
+
+        parts = [base, "\n\n---\n\n## 增量补证（Tool Use）\n"]
+        for aug in tool_augmented:
+            parts.append(f"\n### {Path(aug['prompt_path']).name}\n")
+            if aug['tools_used']:
+                parts.append(f"**使用工具**: {', '.join(aug['tools_used'])}\n")
+            if aug['diagnostics']:
+                parts.append(f"**诊断**: {'; '.join(aug['diagnostics'])}\n")
+            parts.append("\n")
+            parts.append(aug['content'].strip())
+            parts.append("\n")
+
+        return ''.join(parts)
+
+    def _inject_detail_blocks(self, base: str, detail_responses: List[str]) -> str:
+        """将 workflow 详细分析块注入到关键发现之前，避免被 overview 合并逻辑吞掉。"""
+        detail_block = '\n\n'.join(d.strip() for d in detail_responses if d and d.strip())
+        if not detail_block:
+            return base
+
+        insert_markers = [
+            r'^##\s+关键发现',
+            r'^##\s+脚本目录索引',
+            r'^##\s+附录',
+            r'^<!--\s*ARCHITECTURE_JSON',
+        ]
+
+        for marker in insert_markers:
+            match = re.search(marker, base, re.MULTILINE)
+            if match:
+                idx = match.start()
+                return base[:idx].rstrip() + '\n\n' + detail_block + '\n\n' + base[idx:].lstrip()
+
+        return base.rstrip() + '\n\n' + detail_block
+
     
     def _merge_overview_and_details(
         self,

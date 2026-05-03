@@ -282,7 +282,161 @@ class LLMClient:
                 raise RuntimeError(f"多轮对话第 {i+1}/{len(rounds)} 轮失败: {e}")
         
         return responses, durations
-    
+
+    def chat_with_tools_limited(
+        self,
+        initial_prompt: str,
+        tools: List,
+        system_prompt: Optional[str] = None,
+        max_iterations: int = 15,
+        timeout: int = 300,
+    ) -> Tuple[str, List[Dict]]:
+        """
+        限制迭代次数的 Tool Use Agent Loop
+
+        Args:
+            initial_prompt: 初始任务描述
+            tools: LangChain BaseTool 列表
+            system_prompt: 系统提示（可选）
+            max_iterations: 最大迭代次数（默认 15）
+            timeout: 单次调用超时时间（秒，默认 5 分钟）
+
+        Returns:
+            Tuple[str, List[Dict]]: (最终响应文本, tool_call_history)
+        """
+        messages = []
+        if system_prompt:
+            messages.append(SystemMessage(content=system_prompt))
+        messages.append(HumanMessage(content=initial_prompt))
+
+        # 绑定工具
+        client_with_tools = self._client.bind_tools(tools)
+        tool_map = {t.name: t for t in tools}
+        tool_call_history = []
+
+        for iteration in range(max_iterations):
+            try:
+                # 检查中断
+                try:
+                    from evaluator.core.interrupt import interrupt_controller
+                    if interrupt_controller and interrupt_controller.is_interrupted():
+                        raise self._InterruptException("用户中断")
+                except ImportError:
+                    pass
+
+                # 调用 LLM
+                response = self._invoke_with_timeout_tools(client_with_tools, messages, timeout)
+
+                # 处理响应内容
+                response_content = response.content
+                if response_content is None:
+                    response_content = ""
+                elif isinstance(response_content, list):
+                    response_content = "".join(
+                        item.text if hasattr(item, 'text') else str(item)
+                        for item in response_content
+                    )
+
+                # 构建 AIMessage
+                safe_response = AIMessage(content=response_content)
+                if response.tool_calls:
+                    safe_response.tool_calls = response.tool_calls
+                messages.append(safe_response)
+
+                # 如果没有工具调用，说明任务完成
+                if not response.tool_calls:
+                    return response_content, tool_call_history
+
+                # 执行工具调用
+                for tool_call in response.tool_calls:
+                    tool_name = tool_call["name"]
+                    tool_args = tool_call.get("args", {})
+
+                    if tool_name not in tool_map:
+                        result = f"错误：工具 '{tool_name}' 不存在"
+                    else:
+                        try:
+                            tool = tool_map[tool_name]
+                            result = tool.invoke(tool_args)
+                            if isinstance(result, dict):
+                                import json
+                                result = json.dumps(result, ensure_ascii=False, indent=2)
+                            elif not isinstance(result, str):
+                                result = str(result)
+                        except Exception as e:
+                            result = f"工具调用失败: {e}"
+
+                    # 记录工具调用
+                    tool_call_history.append({
+                        "tool": tool_name,
+                        "args": tool_args,
+                        "result": result,
+                        "result_size": len(result),
+                    })
+
+                    # 添加工具结果到消息历史
+                    from langchain_core.messages import ToolMessage
+                    messages.append(ToolMessage(
+                        content=result,
+                        tool_call_id=tool_call.get("id", ""),
+                    ))
+
+            except self._InterruptException:
+                raise
+            except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
+                raise self._InterruptException("LLM 请求已取消")
+            except Exception as e:
+                raise RuntimeError(f"Tool Use 第 {iteration+1}/{max_iterations} 次迭代失败: {e}")
+
+        # 达到最大迭代次数，返回最后一次响应
+        final_response = messages[-1].content if messages else ""
+        return final_response, tool_call_history
+
+    def _invoke_with_timeout_tools(
+        self,
+        client_with_tools,
+        messages: List,
+        timeout: int = 300,
+    ) -> Any:
+        """
+        带超时的 Tool Use LLM 调用
+
+        Args:
+            client_with_tools: 绑定了工具的 LLM 客户端
+            messages: 消息列表
+            timeout: 超时时间（秒）
+
+        Returns:
+            LLM 响应
+        """
+        import threading
+        import contextvars
+
+        result = {"response": None, "error": None}
+        ctx = contextvars.copy_context()
+
+        def invoke():
+            try:
+                result["response"] = client_with_tools.invoke(messages)
+            except Exception as e:
+                result["error"] = e
+
+        thread = threading.Thread(target=ctx.run, args=(invoke,))
+        thread.daemon = True
+        thread.start()
+        thread.join(timeout=timeout)
+
+        if thread.is_alive():
+            raise TimeoutError(f"LLM 调用超时 ({timeout}s)")
+
+        if result["error"]:
+            raise RuntimeError(f"LLM 调用失败: {result['error']}")
+
+        if result["response"] is None:
+            raise RuntimeError("LLM 调用未返回结果")
+
+        return result["response"]
+
     def _invoke_with_timeout(
         self,
         messages: List,

@@ -90,13 +90,22 @@ class Config:
     max_workflows_single: int = 20
     # 每批工作流数（兜底限制）
     max_workflows_batch: int = 10
-    
+
     # === Prompt 策略配置 ===
     # 单次调用最大 prompt 占比（相对于 llm_max_tokens）
     max_single_prompt_ratio: float = 0.7
     # 每批次最大 prompt 占比
     max_batch_prompt_ratio: float = 0.5
-    
+
+    # === Batch Tool Use 配置 ===
+    # 是否启用 batch 阶段的 Tool Use 辅助
+    # 注意：当前实现存在问题，暂时禁用
+    batch_tool_use_enabled: bool = False  # 暂时禁用
+    # Tool Use 最大迭代次数
+    batch_tool_use_max_iterations: int = 15
+    # Tool Use 超时时间（秒）
+    batch_tool_use_timeout: int = 300  # 5 分钟
+
     @classmethod
     def from_env(cls) -> "Config":
         """从环境变量加载配置"""
@@ -158,6 +167,10 @@ class Config:
             # Prompt 策略配置
             max_single_prompt_ratio=get_float("EVAL_MAX_SINGLE_PROMPT_RATIO", 0.7),
             max_batch_prompt_ratio=get_float("EVAL_MAX_BATCH_PROMPT_RATIO", 0.5),
+            # Batch Tool Use 配置
+            batch_tool_use_enabled=parse_bool_env(os.getenv("EVAL_BATCH_TOOL_USE_ENABLED", "true")) or True,
+            batch_tool_use_max_iterations=get_int("EVAL_BATCH_TOOL_USE_MAX_ITERATIONS", 15),
+            batch_tool_use_timeout=get_int("EVAL_BATCH_TOOL_USE_TIMEOUT", 300),
         )
 
 
