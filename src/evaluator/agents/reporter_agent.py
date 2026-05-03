@@ -1093,6 +1093,18 @@ class ReporterAgent(BaseAgent):
             padding: 20px;
         }
         .workflow-card-body.collapsed { display: none; }
+        .workflow-card-body strong {
+            display: block;
+            margin-top: 16px;
+            margin-bottom: 4px;
+            font-weight: 600;
+            color: var(--dark);
+        }
+        .workflow-card-body > strong:first-child,
+        .workflow-card-body h3 + strong,
+        .workflow-card-body h4 + strong {
+            margin-top: 8px;
+        }
         .workflow-card pre {
             background: #1e1e1e;
             color: #d4d4d4;
