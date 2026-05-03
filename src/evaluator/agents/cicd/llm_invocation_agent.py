@@ -1037,12 +1037,13 @@ class LLMInvocationAgent(BaseAgent):
             # 统计 Tool Use 使用情况
             tool_use_count = sum(1 for r in batch_responses if r.get('tool_call_count', 0) > 0)
             total_tool_calls = sum(r.get('tool_call_count', 0) for r in batch_responses)
-            required_count = sum(1 for r in batch_responses if r.get('tool_requirement', {}).get('mode') == 'required')
+            entity_hit_count = sum(len(r.get('active_phase_b_entities', [])) for r in batch_responses)
+            batch_hit_count = sum(1 for r in batch_responses if r.get('active_phase_b_entities'))
             print(f"  [LLM] batch 分析完成 ({len(batch_responses)} 个)")
             if tool_use_count > 0:
                 print(f"  [LLM] Tool Use 使用情况: {tool_use_count}/{len(batch_responses)} 个批次, 共 {total_tool_calls} 次工具调用")
-            if required_count > 0:
-                print(f"  [LLM] 强制补证批次: {required_count}/{len(batch_responses)} 个")
+            if batch_hit_count > 0:
+                print(f"  [LLM] 命中 Phase B 的批次: {batch_hit_count}/{len(batch_responses)} 个, 共 {entity_hit_count} 个 entity")
         
         if not results:
             print(f"  [LLM] 警告：没有执行任何 LLM 调用")
@@ -1289,12 +1290,12 @@ class LLMInvocationAgent(BaseAgent):
             project_path: 项目路径（用于延迟创建工具）
             index: 当前批次索引
             total: 总批次数
-            batch_meta: 批次元数据（包含 tool_requirement）
+            batch_meta: 批次元数据（包含 phase_b_entities）
         """
         max_retries = _get_llm_max_retries()
         retry_delay_base = _get_retry_delay()
         batch_meta = batch_meta or {}
-        tool_req = batch_meta.get("tool_requirement", {})
+        phase_b_entities = batch_meta.get("phase_b_entities", []) or []
 
         for attempt in range(max_retries):
             if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
@@ -1312,50 +1313,52 @@ class LLMInvocationAgent(BaseAgent):
                 diagnostics = []
                 tool_response = ""
                 tool_call_history: List[Dict[str, Any]] = []
+                entity_tool_outputs: List[Dict[str, Any]] = []
+                active_entities = [e for e in phase_b_entities if e.get("enabled")]
 
-                # 判断是否需要 Phase B
-                mode = tool_req.get("mode", "optional")
-                reasons = tool_req.get("reasons", [])
-                required_tools = tool_req.get("required_tools", [])
-
-                should_augment = mode == "required" or reasons
-                if should_augment:
-                    mode_label = "必须" if mode == "required" else "可选"
-                    print(f"  [TwoStage-{index}/{total}] Phase B 工具补证 ({mode_label})...")
-                    if reasons:
-                        print(f"  [TwoStage-{index}/{total}]   原因: {', '.join(reasons)}")
-
+                if active_entities:
+                    print(f"  [TwoStage-{index}/{total}] Phase B 命中 {len(active_entities)} 个 entity")
                     try:
-                        # 延迟创建工具：只在需要 Phase B 时才创建
                         from evaluator.skills.ci_analyzer.cicd_tools import CICDToolkit
                         toolkit = CICDToolkit(ci_data, project_path=project_path)
                         tools = toolkit.get_tools()
                         tool_instructions = self._generate_tool_instructions()
-
                         max_iterations = config.batch_tool_use_max_iterations if (HAS_CONFIG and config) else 15
                         timeout = config.batch_tool_use_timeout if (HAS_CONFIG and config) else 300
 
-                        # 构建补证 prompt
-                        augment_prompt = self._build_augment_prompt(
-                            static_response, tool_instructions, tool_req
-                        )
+                        entity_markdowns = []
+                        for entity in active_entities:
+                            entity_name = entity.get("name") or entity.get("entity_id")
+                            print(f"  [TwoStage-{index}/{total}]   补证 entity: {entity_name}")
+                            augment_prompt = self._build_augment_prompt(static_response, tool_instructions, entity)
+                            entity_response, entity_calls = self.llm.chat_with_tools_limited(
+                                initial_prompt=augment_prompt,
+                                tools=tools,
+                                max_iterations=max_iterations,
+                                timeout=timeout,
+                            )
+                            called_tools = {c.get("tool") for c in entity_calls}
+                            missing_tools = [t for t in entity.get("required_tools", []) if t not in called_tools]
+                            entity_diagnostics = []
+                            if entity.get("phase_b_mode") == "required" and missing_tools:
+                                entity_diagnostics.append(f"缺少工具调用 {missing_tools}")
+                                diagnostics.append(f"{entity_name}: 缺少工具调用 {missing_tools}")
+                            entity_tool_outputs.append({
+                                "entity_id": entity.get("entity_id"),
+                                "entity_type": entity.get("entity_type"),
+                                "name": entity.get("name"),
+                                "tools_used": sorted(called_tools),
+                                "tool_call_count": len(entity_calls),
+                                "tool_call_history": entity_calls,
+                                "incremental_markdown": entity_response,
+                                "diagnostics": entity_diagnostics,
+                            })
+                            tool_call_history.extend(entity_calls)
+                            if entity_response:
+                                entity_markdowns.append(f"### {entity_name}\n\n{entity_response.strip()}")
 
-                        tool_response, tool_call_history = self.llm.chat_with_tools_limited(
-                            initial_prompt=augment_prompt,
-                            tools=tools,
-                            max_iterations=max_iterations,
-                            timeout=timeout,
-                        )
-                        print(f"  [TwoStage-{index}/{total}] Phase B 完成 ({len(tool_call_history)} 次工具调用, {len(tool_response)} 字符)")
-
-                        # 验证 required 模式下的工具调用
-                        if mode == "required" and required_tools:
-                            called_tools = {c.get("tool") for c in tool_call_history}
-                            missing_tools = [t for t in required_tools if t not in called_tools]
-                            if missing_tools:
-                                diagnostics.append(f"必须补证模式：缺少工具调用 {missing_tools}")
-                                print(f"  [TwoStage-{index}/{total}] [WARN] 必须补证模式：缺少工具调用 {missing_tools}")
-
+                        tool_response = "\n\n".join(entity_markdowns)
+                        print(f"  [TwoStage-{index}/{total}] Phase B 完成 ({len(tool_call_history)} 次工具调用, {len(entity_tool_outputs)} 个 entity)")
                     except Exception as tool_error:
                         diagnostics.append(f"工具补证阶段失败: {tool_error}")
                         print(f"  [TwoStage-{index}/{total}] [WARN] Tool Use 补证失败，保留静态输出: {tool_error}")
@@ -1369,7 +1372,8 @@ class LLMInvocationAgent(BaseAgent):
                     'index': index,
                     'tool_call_history': tool_call_history,
                     'tool_call_count': len(tool_call_history),
-                    'tool_requirement': tool_req,
+                    'active_phase_b_entities': active_entities,
+                    'entity_tool_outputs': entity_tool_outputs,
                     'diagnostics': diagnostics,
                     'merge_strategy': 'layered',
                 }
@@ -1390,50 +1394,47 @@ class LLMInvocationAgent(BaseAgent):
         self,
         static_response: str,
         tool_instructions: str,
-        tool_req: Dict[str, Any],
+        entity: Dict[str, Any],
     ) -> str:
-        """构建 Phase B 补证 prompt
-
-        Args:
-            static_response: Phase A 静态输出
-            tool_instructions: 通用工具说明
-            tool_req: tool_requirement 元数据
-
-        Returns:
-            补证 prompt
-        """
-        mode = tool_req.get("mode", "optional")
-        reasons = tool_req.get("reasons", [])
-        required_tools = tool_req.get("required_tools", [])
-        script_paths = tool_req.get("script_paths", [])
-        ci_config_paths = tool_req.get("ci_config_paths", [])
+        """构建 entity 级 Phase B 补证 prompt。"""
+        mode = entity.get("phase_b_mode", "optional")
+        reasons = entity.get("reasons", [])
+        required_tools = entity.get("required_tools", [])
+        allowed_tools = entity.get("allowed_tools", [])
+        target_paths = entity.get("target_paths", [])
+        synthesis_focus = entity.get("synthesis_focus", [])
+        entity_name = entity.get("name") or entity.get("entity_id")
+        entity_type = entity.get("entity_type", "entity")
 
         base_prompt = (
-            "基于以下静态分析结果，请仅补充缺失的深度证据，不要重写或改写原有静态结果。\n\n"
+            "基于以下静态分析结果，请仅对指定 entity 补充缺失的深度证据，不要重写或改写原有静态结果。\n\n"
             f"静态分析结果：\n{static_response}\n\n"
             f"{tool_instructions}\n\n"
+            f"当前只允许补证的对象：{entity_type} `{entity_name}`\n"
         )
 
         if mode == "required":
-            base_prompt += "**重要：本批次存在明确的证据缺口，必须使用工具补充完整证据。**\n\n"
+            base_prompt += "**重要：该 entity 存在明确证据缺口，必须至少完成一项有效工具补证。**\n\n"
 
-        if "truncated_script_preview" in reasons or "truncated_config_preview" in reasons:
-            base_prompt += "**证据缺口**：当前输入中部分脚本/配置只提供了预览，不是完整内容。\n"
-            if script_paths:
-                base_prompt += f"需要补证的脚本：{', '.join(script_paths[:5])}\n"
-                if len(script_paths) > 5:
-                    base_prompt += f"（共 {len(script_paths)} 个）\n"
-            base_prompt += "请使用 `read_script_raw(path)` 获取完整内容，重点关注关键逻辑、配置项、调用关系。\n\n"
+        if reasons:
+            base_prompt += f"**证据缺口原因**：{', '.join(reasons)}\n"
+        if allowed_tools:
+            base_prompt += f"**允许工具**：{', '.join(allowed_tools)}\n"
+        if required_tools:
+            base_prompt += f"**最低要求工具**：{', '.join(required_tools)}\n"
+        if target_paths:
+            formatted_targets = []
+            for target in target_paths[:10]:
+                if target.get('kind') == 'script':
+                    formatted_targets.append(target.get('path', ''))
+                elif target.get('kind') == 'external_ci':
+                    formatted_targets.append(f"{target.get('system')}:{target.get('pipeline')}")
+            if formatted_targets:
+                base_prompt += f"**优先补证目标**：{', '.join(formatted_targets)}\n"
+        if synthesis_focus:
+            base_prompt += f"**补证重点**：{'；'.join(synthesis_focus)}\n"
 
-        if "external_ci_summary_only" in reasons or "external_ci_reference_in_related_scripts" in reasons:
-            base_prompt += "**证据缺口**：当前输入涉及外部 CI 配置引用，但未提供完整配置详情。\n"
-            base_prompt += "请使用 `list_ci_configs()` 列出配置索引，再用 `get_ci_config_detail(path, 'full')` 获取关键配置详情。\n\n"
-
-        if mode == "required" and required_tools:
-            base_prompt += f"**必须调用的工具**：{', '.join(required_tools)}\n\n"
-
-        base_prompt += "只输出增量补证内容，重点包括：脚本完整内容中的关键证据、外部 CI 配置要点、脚本调用链补充。"
-
+        base_prompt += "\n不要扩展到其他 workflow 或 script。只输出该 entity 的增量补证内容。"
         return base_prompt
 
     def _detect_deepening_cues(self, prompt: str) -> Dict[str, bool]:

@@ -359,9 +359,9 @@ class ResultMergingAgent(BaseAgent):
         ci_data_path: str = "",
         key_configs: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        """分层合并：静态主链 + tool 增量补证。"""
+        """分层合并：静态主链 + entity 级 tool 增量补证。"""
         static_like = []
-        tool_augmented = []
+        entity_augmented = []
 
         for r in responses:
             prompt_name = Path(r['prompt_path']).name
@@ -373,13 +373,16 @@ class ResultMergingAgent(BaseAgent):
             else:
                 static_like.append({'kind': 'detail', 'text': self._strip_batch_summary_sections(static_text)})
 
-            if r.get('tool_response'):
-                tool_augmented.append({
+            for entity_output in r.get('entity_tool_outputs', []) or []:
+                entity_augmented.append({
                     'prompt_path': r.get('prompt_path', ''),
-                    'tools_used': [t.get('tool') for t in r.get('tool_call_history', [])],
-                    'tool_call_count': r.get('tool_call_count', 0),
-                    'diagnostics': r.get('diagnostics', []),
-                    'content': r.get('tool_response', ''),
+                    'entity_id': entity_output.get('entity_id'),
+                    'entity_type': entity_output.get('entity_type'),
+                    'name': entity_output.get('name'),
+                    'tools_used': entity_output.get('tools_used', []),
+                    'tool_call_count': entity_output.get('tool_call_count', 0),
+                    'diagnostics': entity_output.get('diagnostics', []),
+                    'content': entity_output.get('incremental_markdown', ''),
                 })
 
         overview_response = next((x['text'] for x in static_like if x['kind'] == 'main'), None)
@@ -397,19 +400,30 @@ class ResultMergingAgent(BaseAgent):
         else:
             base = self._merge_detail_responses(detail_responses)
 
-        if not tool_augmented:
+        if not entity_augmented:
             return base
 
         parts = [base, "\n\n---\n\n## 增量补证（Tool Use）\n"]
-        for aug in tool_augmented:
-            parts.append(f"\n### {Path(aug['prompt_path']).name}\n")
-            if aug['tools_used']:
-                parts.append(f"**使用工具**: {', '.join(aug['tools_used'])}\n")
-            if aug['diagnostics']:
-                parts.append(f"**诊断**: {'; '.join(aug['diagnostics'])}\n")
-            parts.append("\n")
-            parts.append(aug['content'].strip())
-            parts.append("\n")
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for aug in entity_augmented:
+            group_key = aug.get('entity_type') or 'entity'
+            grouped.setdefault(group_key, []).append(aug)
+
+        group_titles = {
+            'workflow': 'Workflow 补证',
+            'script': 'Script 补证',
+        }
+        for group_key, items in grouped.items():
+            parts.append(f"\n### {group_titles.get(group_key, group_key)}\n")
+            for aug in items:
+                parts.append(f"\n#### {aug.get('name') or aug.get('entity_id')}\n")
+                if aug['tools_used']:
+                    parts.append(f"**使用工具**: {', '.join(aug['tools_used'])}\n")
+                if aug['diagnostics']:
+                    parts.append(f"**诊断**: {'; '.join(aug['diagnostics'])}\n")
+                parts.append("\n")
+                parts.append((aug['content'] or '').strip())
+                parts.append("\n")
 
         return ''.join(parts)
 

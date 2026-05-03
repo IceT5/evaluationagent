@@ -119,6 +119,7 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
     print(f"  [Multi-Round] 生成了 {len(main_rounds)} 个 rounds 用于 main 分析")
     
     # Batch 1-N: Workflow详情
+    all_scripts = raw_data.get("scripts", []) or []
     for batch_idx, batch_names in enumerate(batches, 1):
         batch_prompt = _generate_batch_prompt(raw_data, global_context, batch_names, batch_idx, len(batches))
         batch_file = os.path.join(output_dir, f"prompt_workflow_{batch_idx}.txt")
@@ -126,50 +127,66 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
             f.write(batch_prompt)
         generated_files.append(batch_file)
 
-        # 计算相关脚本
-        related_scripts = [s.get("path", "") for s in raw_data.get("scripts", []) if s.get("called_by") and any(wf in s.get("called_by", []) for wf in batch_names)]
-
-        # 计算 tool requirement（workflow batch 通常是 optional）
-        tool_req = _compute_workflow_batch_tool_requirement(raw_data, batch_names, related_scripts)
+        # 修复关联脚本失配：按 workflow 逐个收集相关脚本，再去重
+        related_script_objs = []
+        seen_script_paths = set()
+        phase_b_entities = []
+        for wf_name in batch_names:
+            wf_scripts = _get_workflow_related_scripts(wf_name, all_scripts)
+            for script in wf_scripts:
+                script_path = script.get("path", "")
+                if script_path and script_path not in seen_script_paths:
+                    seen_script_paths.add(script_path)
+                    related_script_objs.append(script)
+            phase_b_entities.append(_build_workflow_phase_b_entity(raw_data, wf_name, wf_scripts))
 
         batch_inputs.append({
             "path": batch_file,
             "batch_type": "workflow_detail",
             "batch_index": batch_idx,
             "workflow_names": batch_names,
-            "related_scripts": related_scripts,
+            "related_scripts": [s.get("path", "") for s in related_script_objs],
             "empty_script": False,
-            "tool_requirement": tool_req,
+            "phase_b_entities": phase_b_entities,
         })
         print(f"Generated: {batch_file}")
-    
+
     # Batch N+1: 脚本分析（可能分批）
     if HAS_CONFIG and config:
         script_analysis_prompts = _generate_script_analysis_prompts(raw_data, config, global_context)
     else:
-        script_analysis_prompts = [_format_script_analysis_content(raw_data.get("scripts", []))]
+        script_analysis_prompts = [{
+            "prompt": _format_script_analysis_content(raw_data.get("scripts", [])),
+            "scripts": raw_data.get("scripts", []),
+        }]
 
     if not script_analysis_prompts:
-        script_analysis_prompts = [_format_script_analysis_content([])]
+        script_analysis_prompts = [{
+            "prompt": _format_script_analysis_content([]),
+            "scripts": [],
+        }]
 
-    for i, prompt in enumerate(script_analysis_prompts):
+    for i, prompt_batch in enumerate(script_analysis_prompts):
+        prompt = prompt_batch["prompt"]
+        batch_scripts = prompt_batch["scripts"]
         batch_file = os.path.join(output_dir, f"prompt_script_{i+1}.txt")
         with open(batch_file, "w", encoding="utf-8") as f:
             f.write(prompt)
         generated_files.append(batch_file)
 
-        all_scripts = raw_data.get("scripts", [])
-        # 计算 tool requirement（script batch 可能是 required）
-        tool_req = _compute_script_batch_tool_requirement(raw_data, all_scripts)
+        phase_b_entities = [
+            _build_script_phase_b_entity(raw_data, script)
+            for script in batch_scripts
+        ]
 
         batch_inputs.append({
             "path": batch_file,
             "batch_type": "script_detail",
             "batch_index": i + 1,
             "workflow_names": [],
-            "related_scripts": [s.get("path", "") for s in all_scripts],
-            "empty_script": len(all_scripts) == 0,
-            "tool_requirement": tool_req,
+            "related_scripts": [s.get("path", "") for s in batch_scripts],
+            "empty_script": len(batch_scripts) == 0,
+            "phase_b_entities": phase_b_entities,
         })
         print(f"Generated: {batch_file} (script analysis batch {i+1}/{len(script_analysis_prompts)})")
     
@@ -1433,58 +1450,67 @@ def _generate_script_analysis_prompts(
     raw_data: Dict,
     config: Any,
     global_context: str
-) -> List[str]:
+) -> List[Dict[str, Any]]:
     """生成脚本分析Prompt（可能分批）
-    
+
     改进：
     1. 添加 global_context
     2. 动态分批，同一个脚本不截断
-    
+    3. 返回每个 batch 的 scripts 元数据，用于 entity 级 Phase B
+
     Args:
         raw_data: CI/CD 数据
         config: 配置对象
         global_context: 全局上下文
-    
+
     Returns:
-        [prompt]           # 单次传递
-        [prompt_1, ...]    # 分批传递
+        [
+            {
+                "prompt": "...",
+                "scripts": [script1, script2, ...],
+            },
+            ...
+        ]
     """
     scripts = raw_data.get("scripts", [])
-    
+
     max_tokens = int(config.llm_max_tokens * config.max_single_prompt_ratio)
-    
+
     # 计算固定开销
     fixed_size = len(global_context) + 2000  # global_context + prompt 模板
-    
+
     # 动态分批
     batches = []
     current_batch = []
     current_size = fixed_size
-    
+
     for script in scripts:
         script_size = _calculate_script_detail_size(script)
-        
+
         # 检查是否需要新开批次
         if current_size + script_size > max_tokens and current_batch:
             batches.append(current_batch)
             current_batch = []
             current_size = fixed_size
-        
+
         current_batch.append(script)
         current_size += script_size
-    
+
     if current_batch:
         batches.append(current_batch)
-    
+
     # 生成 prompt
-    prompts = []
+    prompt_batches = []
     for i, batch in enumerate(batches):
         prompt = _format_script_analysis_batch_with_context(
             batch, global_context, i + 1, len(batches)
         )
-        prompts.append(prompt)
-    
-    return prompts
+        prompt_batches.append({
+            "prompt": prompt,
+            "scripts": batch,
+        })
+
+    return prompt_batches
 
 
 def _format_script_analysis_batch_with_context(
@@ -2104,4 +2130,118 @@ def _compute_script_batch_tool_requirement(
         "script_paths": script_paths,
         "ci_config_paths": ci_config_paths,
         "min_tool_calls": 1 if reasons else 0,
+    }
+
+
+def _build_workflow_phase_b_entity(
+    raw_data: Dict,
+    wf_name: str,
+    related_scripts: List[dict],
+) -> Dict[str, Any]:
+    """为单个 workflow 构建 entity 级 Phase B 元数据。"""
+    reasons = []
+    required_tools = []
+    allowed_tools = []
+    target_paths = []
+    synthesis_focus = []
+
+    for script in related_scripts:
+        script_type = script.get("type", "")
+        content = script.get("content", "") or ""
+        script_path = script.get("path", "")
+        if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and len(content) > 10000:
+            if "truncated_script_preview" not in reasons:
+                reasons.append("truncated_script_preview")
+            if "read_script_raw" not in required_tools:
+                required_tools.append("read_script_raw")
+            if "read_script_raw" not in allowed_tools:
+                allowed_tools.append("read_script_raw")
+            if script_path:
+                target_paths.append({"kind": "script", "path": script_path})
+                synthesis_focus.append(f"补充 {script_path} 的完整脚本逻辑")
+
+    external_calls = _get_workflow_external_ci_calls(wf_name, raw_data.get("scripts", []) or [])
+    if external_calls:
+        if "external_ci_summary_only" not in reasons:
+            reasons.append("external_ci_summary_only")
+        for tool_name in ["list_ci_configs", "get_ci_config_detail"]:
+            if tool_name not in required_tools:
+                required_tools.append(tool_name)
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        for key, info in external_calls.items():
+            target_paths.append({
+                "kind": "external_ci",
+                "system": info.get("system"),
+                "pipeline": info.get("pipeline"),
+            })
+            synthesis_focus.append(f"补充外部 CI {key} 的配置与调用关系")
+
+    return {
+        "entity_id": f"workflow:{wf_name}",
+        "entity_type": "workflow",
+        "name": wf_name,
+        "enabled": bool(reasons),
+        "phase_b_mode": "required" if reasons else "optional",
+        "reasons": reasons,
+        "allowed_tools": allowed_tools,
+        "required_tools": required_tools,
+        "min_tool_calls": 1 if reasons else 0,
+        "target_paths": target_paths,
+        "synthesis_focus": synthesis_focus,
+    }
+
+
+def _build_script_phase_b_entity(raw_data: Dict, script: Dict[str, Any]) -> Dict[str, Any]:
+    """为单个 script 构建 entity 级 Phase B 元数据。"""
+    reasons = []
+    required_tools = []
+    allowed_tools = []
+    target_paths = []
+    synthesis_focus = []
+
+    script_type = script.get("type", "")
+    content = script.get("content", "") or ""
+    called_by = script.get("called_by", []) or []
+    script_path = script.get("path", "")
+
+    if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and called_by and len(content) > 10000:
+        reasons.append("truncated_script_preview")
+        required_tools.append("read_script_raw")
+        allowed_tools.extend(["read_script_raw", "get_script_call_chain"])
+        target_paths.append({"kind": "script", "path": script_path})
+        synthesis_focus.append(f"补充 {script_path} 的完整内容与调用链")
+    elif script_type in [".yaml", ".yml", ".json"] and len(content) > 50 * 1024:
+        reasons.append("truncated_config_preview")
+        required_tools.append("read_script_raw")
+        allowed_tools.append("read_script_raw")
+        target_paths.append({"kind": "script", "path": script_path})
+        synthesis_focus.append(f"补充 {script_path} 的完整配置内容")
+
+    external_callers = [
+        c for c in called_by
+        if any(ext in c.lower() for ext in ["jenkins", "gitlab", "circleci", "azure", "travis", "buildkite", "drone"])
+    ]
+    if external_callers and (raw_data.get("other_ci_configs", []) or []):
+        if "external_ci_summary_only" not in reasons:
+            reasons.append("external_ci_summary_only")
+        for tool_name in ["list_ci_configs", "get_ci_config_detail"]:
+            if tool_name not in required_tools:
+                required_tools.append(tool_name)
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        synthesis_focus.append(f"补充 {script_path} 关联的外部 CI 配置")
+
+    return {
+        "entity_id": f"script:{script_path}",
+        "entity_type": "script",
+        "name": script_path,
+        "enabled": bool(reasons),
+        "phase_b_mode": "required" if reasons else "optional",
+        "reasons": reasons,
+        "allowed_tools": allowed_tools,
+        "required_tools": required_tools,
+        "min_tool_calls": 1 if reasons else 0,
+        "target_paths": target_paths,
+        "synthesis_focus": synthesis_focus,
     }
