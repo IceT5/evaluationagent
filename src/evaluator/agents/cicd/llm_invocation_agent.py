@@ -1029,16 +1029,20 @@ class LLMInvocationAgent(BaseAgent):
             # 使用混合模式：静态 Prompt + 可选 Tool Use
             ci_data = state.get("ci_data") or {}
             project_path = state.get("project_path") or ""
+            batch_inputs = state.get("batch_inputs", [])
             enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
-            batch_responses = self._hybrid_batch_call(batch_files, ci_data, enable_tool_use, project_path)
+            batch_responses = self._hybrid_batch_call(batch_files, ci_data, enable_tool_use, project_path, batch_inputs)
             results.extend(batch_responses)
 
             # 统计 Tool Use 使用情况
             tool_use_count = sum(1 for r in batch_responses if r.get('tool_call_count', 0) > 0)
             total_tool_calls = sum(r.get('tool_call_count', 0) for r in batch_responses)
+            required_count = sum(1 for r in batch_responses if r.get('tool_requirement', {}).get('mode') == 'required')
             print(f"  [LLM] batch 分析完成 ({len(batch_responses)} 个)")
             if tool_use_count > 0:
                 print(f"  [LLM] Tool Use 使用情况: {tool_use_count}/{len(batch_responses)} 个批次, 共 {total_tool_calls} 次工具调用")
+            if required_count > 0:
+                print(f"  [LLM] 强制补证批次: {required_count}/{len(batch_responses)} 个")
         
         if not results:
             print(f"  [LLM] 警告：没有执行任何 LLM 调用")
@@ -1176,6 +1180,7 @@ class LLMInvocationAgent(BaseAgent):
         ci_data: Dict[str, Any],
         enable_tool_use: bool = True,
         project_path: str = "",
+        batch_inputs: List[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """混合模式批次调用：静态 Prompt + 可选 Tool Use
 
@@ -1183,6 +1188,8 @@ class LLMInvocationAgent(BaseAgent):
             prompt_files: Prompt 文件路径列表
             ci_data: CI/CD 数据
             enable_tool_use: 是否启用 Tool Use（默认 True）
+            project_path: 项目路径
+            batch_inputs: 批次元数据列表（包含 tool_requirement）
 
         Returns:
             响应列表
@@ -1192,6 +1199,10 @@ class LLMInvocationAgent(BaseAgent):
             print(f"  [Hybrid] Tool Use 未启用，使用纯静态 Prompt 模式")
             return self._parallel_calls(prompt_files)
 
+        # 建立 path -> batch_meta 映射
+        batch_inputs = batch_inputs or []
+        batch_meta_map = {meta.get("path"): meta for meta in batch_inputs if meta.get("path")}
+
         # 读取 prompt 文件
         prompts = []
         for pf in prompt_files:
@@ -1200,7 +1211,8 @@ class LLMInvocationAgent(BaseAgent):
                     with open(pf, 'r', encoding='utf-8') as f:
                         prompts.append({
                             'path': pf,
-                            'content': f.read()
+                            'content': f.read(),
+                            'meta': batch_meta_map.get(pf, {}),
                         })
                 except Exception as e:
                     print(f"  [Hybrid] 警告：无法读取文件 {pf}: {str(e)}")
@@ -1219,7 +1231,7 @@ class LLMInvocationAgent(BaseAgent):
         tool_instructions = self._generate_tool_instructions()
 
         # 并发处理每个批次
-        def create_task(prompt_data: Dict[str, str], index: int, total: int):
+        def create_task(prompt_data: Dict[str, Any], index: int, total: int):
             def task():
                 return self._two_stage_batch_call_single(
                     prompt_data['content'],
@@ -1227,7 +1239,8 @@ class LLMInvocationAgent(BaseAgent):
                     tools,
                     tool_instructions,
                     index,
-                    total
+                    total,
+                    prompt_data.get('meta', {}),
                 )
             return task
 
@@ -1272,11 +1285,24 @@ class LLMInvocationAgent(BaseAgent):
         tools: List,
         tool_instructions: str,
         index: int,
-        total: int
+        total: int,
+        batch_meta: Dict[str, Any] = None,
     ) -> Dict[str, Any]:
-        """两阶段批次调用：先静态主输出，再做工具补证。"""
+        """两阶段批次调用：先静态主输出，再做工具补证。
+
+        Args:
+            prompt: 静态 prompt 内容
+            prompt_path: prompt 文件路径
+            tools: 工具列表
+            tool_instructions: 工具使用说明
+            index: 当前批次索引
+            total: 总批次数
+            batch_meta: 批次元数据（包含 tool_requirement）
+        """
         max_retries = _get_llm_max_retries()
         retry_delay_base = _get_retry_delay()
+        batch_meta = batch_meta or {}
+        tool_req = batch_meta.get("tool_requirement", {})
 
         for attempt in range(max_retries):
             if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
@@ -1291,23 +1317,31 @@ class LLMInvocationAgent(BaseAgent):
                 static_response = self.llm.chat(prompt)
                 print(f"  [TwoStage-{index}/{total}] Phase A 完成 ({len(static_response)} 字符)")
 
-                cues = self._detect_deepening_cues(prompt)
                 diagnostics = []
                 tool_response = ""
                 tool_call_history: List[Dict[str, Any]] = []
 
-                should_augment = cues.get("has_script_cue") or cues.get("has_external_ci_cue")
+                # 判断是否需要 Phase B
+                mode = tool_req.get("mode", "optional")
+                reasons = tool_req.get("reasons", [])
+                required_tools = tool_req.get("required_tools", [])
+
+                should_augment = mode == "required" or reasons
                 if should_augment:
-                    print(f"  [TwoStage-{index}/{total}] Phase B 工具补证...")
+                    mode_label = "必须" if mode == "required" else "可选"
+                    print(f"  [TwoStage-{index}/{total}] Phase B 工具补证 ({mode_label})...")
+                    if reasons:
+                        print(f"  [TwoStage-{index}/{total}]   原因: {', '.join(reasons)}")
+
                     try:
                         max_iterations = config.batch_tool_use_max_iterations if (HAS_CONFIG and config) else 15
                         timeout = config.batch_tool_use_timeout if (HAS_CONFIG and config) else 300
-                        augment_prompt = (
-                            "基于以下静态分析结果，请仅补充缺失的深度证据，不要重写或改写原有静态结果。\n\n"
-                            f"静态分析结果：\n{static_response}\n\n"
-                            f"{tool_instructions}\n\n"
-                            "只输出增量补证内容，重点包括：脚本完整内容中的关键证据、外部 CI 配置要点、脚本调用链补充。"
+
+                        # 构建补证 prompt
+                        augment_prompt = self._build_augment_prompt(
+                            static_response, tool_instructions, tool_req
                         )
+
                         tool_response, tool_call_history = self.llm.chat_with_tools_limited(
                             initial_prompt=augment_prompt,
                             tools=tools,
@@ -1315,16 +1349,18 @@ class LLMInvocationAgent(BaseAgent):
                             timeout=timeout,
                         )
                         print(f"  [TwoStage-{index}/{total}] Phase B 完成 ({len(tool_call_history)} 次工具调用, {len(tool_response)} 字符)")
+
+                        # 验证 required 模式下的工具调用
+                        if mode == "required" and required_tools:
+                            called_tools = {c.get("tool") for c in tool_call_history}
+                            missing_tools = [t for t in required_tools if t not in called_tools]
+                            if missing_tools:
+                                diagnostics.append(f"必须补证模式：缺少工具调用 {missing_tools}")
+                                print(f"  [TwoStage-{index}/{total}] [WARN] 必须补证模式：缺少工具调用 {missing_tools}")
+
                     except Exception as tool_error:
                         diagnostics.append(f"工具补证阶段失败: {tool_error}")
                         print(f"  [TwoStage-{index}/{total}] [WARN] Tool Use 补证失败，保留静态输出: {tool_error}")
-
-                if cues.get("has_script_cue") and not any(c.get("tool") in {"read_script_raw", "get_script_call_chain"} for c in tool_call_history):
-                    diagnostics.append("检测到脚本调用线索，但未调用 read_script_raw/get_script_call_chain")
-                if cues.get("has_external_ci_cue") and not any(c.get("tool") in {"list_ci_configs", "get_ci_config_detail"} for c in tool_call_history):
-                    diagnostics.append("检测到外部 CI 线索，但未调用 list_ci_configs/get_ci_config_detail")
-                for d in diagnostics:
-                    print(f"  [TwoStage-{index}/{total}] [WARN] {d}")
 
                 return {
                     'success': True,
@@ -1335,6 +1371,7 @@ class LLMInvocationAgent(BaseAgent):
                     'index': index,
                     'tool_call_history': tool_call_history,
                     'tool_call_count': len(tool_call_history),
+                    'tool_requirement': tool_req,
                     'diagnostics': diagnostics,
                     'merge_strategy': 'layered',
                 }
@@ -1350,6 +1387,56 @@ class LLMInvocationAgent(BaseAgent):
                     raise e
 
         return {'success': False, 'error': 'max retries exceeded'}
+
+    def _build_augment_prompt(
+        self,
+        static_response: str,
+        tool_instructions: str,
+        tool_req: Dict[str, Any],
+    ) -> str:
+        """构建 Phase B 补证 prompt
+
+        Args:
+            static_response: Phase A 静态输出
+            tool_instructions: 通用工具说明
+            tool_req: tool_requirement 元数据
+
+        Returns:
+            补证 prompt
+        """
+        mode = tool_req.get("mode", "optional")
+        reasons = tool_req.get("reasons", [])
+        required_tools = tool_req.get("required_tools", [])
+        script_paths = tool_req.get("script_paths", [])
+        ci_config_paths = tool_req.get("ci_config_paths", [])
+
+        base_prompt = (
+            "基于以下静态分析结果，请仅补充缺失的深度证据，不要重写或改写原有静态结果。\n\n"
+            f"静态分析结果：\n{static_response}\n\n"
+            f"{tool_instructions}\n\n"
+        )
+
+        if mode == "required":
+            base_prompt += "**重要：本批次存在明确的证据缺口，必须使用工具补充完整证据。**\n\n"
+
+        if "truncated_script_preview" in reasons or "truncated_config_preview" in reasons:
+            base_prompt += "**证据缺口**：当前输入中部分脚本/配置只提供了预览，不是完整内容。\n"
+            if script_paths:
+                base_prompt += f"需要补证的脚本：{', '.join(script_paths[:5])}\n"
+                if len(script_paths) > 5:
+                    base_prompt += f"（共 {len(script_paths)} 个）\n"
+            base_prompt += "请使用 `read_script_raw(path)` 获取完整内容，重点关注关键逻辑、配置项、调用关系。\n\n"
+
+        if "external_ci_summary_only" in reasons or "external_ci_reference_in_related_scripts" in reasons:
+            base_prompt += "**证据缺口**：当前输入涉及外部 CI 配置引用，但未提供完整配置详情。\n"
+            base_prompt += "请使用 `list_ci_configs()` 列出配置索引，再用 `get_ci_config_detail(path, 'full')` 获取关键配置详情。\n\n"
+
+        if mode == "required" and required_tools:
+            base_prompt += f"**必须调用的工具**：{', '.join(required_tools)}\n\n"
+
+        base_prompt += "只输出增量补证内容，重点包括：脚本完整内容中的关键证据、外部 CI 配置要点、脚本调用链补充。"
+
+        return base_prompt
 
     def _detect_deepening_cues(self, prompt: str) -> Dict[str, bool]:
         """检测 batch prompt 中的增量深挖线索（仅诊断用途）"""

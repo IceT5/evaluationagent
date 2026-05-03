@@ -125,13 +125,21 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
         with open(batch_file, "w", encoding="utf-8") as f:
             f.write(batch_prompt)
         generated_files.append(batch_file)
+
+        # 计算相关脚本
+        related_scripts = [s.get("path", "") for s in raw_data.get("scripts", []) if s.get("called_by") and any(wf in s.get("called_by", []) for wf in batch_names)]
+
+        # 计算 tool requirement（workflow batch 通常是 optional）
+        tool_req = _compute_workflow_batch_tool_requirement(raw_data, batch_names, related_scripts)
+
         batch_inputs.append({
             "path": batch_file,
             "batch_type": "workflow_detail",
             "batch_index": batch_idx,
             "workflow_names": batch_names,
-            "related_scripts": [s.get("path", "") for s in raw_data.get("scripts", []) if s.get("called_by") and any(wf in s.get("called_by", []) for wf in batch_names)],
+            "related_scripts": related_scripts,
             "empty_script": False,
+            "tool_requirement": tool_req,
         })
         print(f"Generated: {batch_file}")
     
@@ -143,19 +151,25 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
 
     if not script_analysis_prompts:
         script_analysis_prompts = [_format_script_analysis_content([])]
-    
+
     for i, prompt in enumerate(script_analysis_prompts):
         batch_file = os.path.join(output_dir, f"prompt_script_{i+1}.txt")
         with open(batch_file, "w", encoding="utf-8") as f:
             f.write(prompt)
         generated_files.append(batch_file)
+
+        all_scripts = raw_data.get("scripts", [])
+        # 计算 tool requirement（script batch 可能是 required）
+        tool_req = _compute_script_batch_tool_requirement(raw_data, all_scripts)
+
         batch_inputs.append({
             "path": batch_file,
             "batch_type": "script_detail",
             "batch_index": i + 1,
             "workflow_names": [],
-            "related_scripts": [s.get("path", "") for s in raw_data.get("scripts", [])],
-            "empty_script": len(raw_data.get("scripts", [])) == 0,
+            "related_scripts": [s.get("path", "") for s in all_scripts],
+            "empty_script": len(all_scripts) == 0,
+            "tool_requirement": tool_req,
         })
         print(f"Generated: {batch_file} (script analysis batch {i+1}/{len(script_analysis_prompts)})")
     
@@ -1983,3 +1997,111 @@ if __name__ == "__main__":
     else:
         print(f"Unknown command: {command}")
         sys.exit(1)
+
+
+def _compute_workflow_batch_tool_requirement(
+    raw_data: Dict,
+    batch_workflow_names: List[str],
+    related_scripts: List[str],
+) -> Dict[str, Any]:
+    """计算 workflow batch 的 tool requirement（通常是 optional）"""
+    # workflow batch 默认 optional，因为静态 prompt 已经包含足够上下文
+    # 只有在明确检测到外部 CI 引用时才可能升级为 required
+    reasons = []
+    required_tools = []
+    ci_config_paths = []
+
+    # 检查是否有外部 CI 配置
+    other_ci_configs = raw_data.get("other_ci_configs", []) or []
+    if other_ci_configs:
+        # 检查相关脚本是否被外部 CI 调用
+        scripts = raw_data.get("scripts", []) or []
+        for script_path in related_scripts:
+            script = next((s for s in scripts if s.get("path") == script_path), None)
+            if script:
+                called_by = script.get("called_by", []) or []
+                # 检测外部 CI 线索（jenkins/gitlab/circleci 等）
+                external_callers = [c for c in called_by if any(
+                    ext in c.lower() for ext in ["jenkins", "gitlab", "circleci", "azure", "travis"]
+                )]
+                if external_callers:
+                    reasons.append("external_ci_reference_in_related_scripts")
+                    if "list_ci_configs" not in required_tools:
+                        required_tools.append("list_ci_configs")
+                    break
+
+    return {
+        "mode": "required" if reasons else "optional",
+        "reasons": reasons,
+        "required_tools": required_tools,
+        "script_paths": [],
+        "ci_config_paths": ci_config_paths,
+        "min_tool_calls": 1 if reasons else 0,
+    }
+
+
+def _compute_script_batch_tool_requirement(
+    raw_data: Dict,
+    all_scripts: List[Dict],
+) -> Dict[str, Any]:
+    """计算 script batch 的 tool requirement（可能是 required）"""
+    reasons = []
+    required_tools = []
+    script_paths = []
+    ci_config_paths = []
+
+    # 条件 1：检测截断的脚本预览
+    for script in all_scripts:
+        script_type = script.get("type", "")
+        content = script.get("content", "") or ""
+        called_by = script.get("called_by", []) or []
+        script_path = script.get("path", "")
+
+        # 可执行脚本：called_by 非空 且 内容 > 10000 => 只给了预览
+        if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"]:
+            if called_by and len(content) > 10000:
+                if "truncated_script_preview" not in reasons:
+                    reasons.append("truncated_script_preview")
+                if "read_script_raw" not in required_tools:
+                    required_tools.append("read_script_raw")
+                script_paths.append(script_path)
+
+        # 配置文件：> 50KB => 只给了预览
+        elif script_type in [".yaml", ".yml", ".json"]:
+            if len(content) > 50 * 1024:
+                if "truncated_config_preview" not in reasons:
+                    reasons.append("truncated_config_preview")
+                if "read_script_raw" not in required_tools:
+                    required_tools.append("read_script_raw")
+                script_paths.append(script_path)
+
+    # 条件 2：检测外部 CI 配置引用
+    other_ci_configs = raw_data.get("other_ci_configs", []) or []
+    if other_ci_configs:
+        # 检查脚本是否被外部 CI 调用
+        has_external_ci_caller = False
+        for script in all_scripts:
+            called_by = script.get("called_by", []) or []
+            external_callers = [c for c in called_by if any(
+                ext in c.lower() for ext in ["jenkins", "gitlab", "circleci", "azure", "travis", "buildkite", "drone"]
+            )]
+            if external_callers:
+                has_external_ci_caller = True
+                break
+
+        if has_external_ci_caller:
+            if "external_ci_summary_only" not in reasons:
+                reasons.append("external_ci_summary_only")
+            if "list_ci_configs" not in required_tools:
+                required_tools.append("list_ci_configs")
+            # 第一版：不精确指定 path，让模型自己选
+            ci_config_paths = []
+
+    return {
+        "mode": "required" if reasons else "optional",
+        "reasons": reasons,
+        "required_tools": required_tools,
+        "script_paths": script_paths,
+        "ci_config_paths": ci_config_paths,
+        "min_tool_calls": 1 if reasons else 0,
+    }
