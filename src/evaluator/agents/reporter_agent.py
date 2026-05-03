@@ -2391,6 +2391,13 @@ class ReporterAgent(BaseAgent):
         
         html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
         html = re.sub(r'\*(.+?)\*', r'<em>\1</em>', html)
+
+        # 确保子标题后的冒号和括号内容保持在同一行，只在冒号后添加换行
+        html = re.sub(
+            r'<strong>(目的|包含的Job|触发条件|执行步骤|依赖关系|关键步骤|输入参数|输出结果)</strong>(\（[^)]*?\）)?:\s*',
+            r'<strong>\1</strong>\2:<br>\n',
+            html
+        )
         
         lines = html.split('\n')
         result = []
