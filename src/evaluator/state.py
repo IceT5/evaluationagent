@@ -89,6 +89,7 @@ class EvaluatorState(TypedDict, total=False):
     merged_response: Optional[str]
     # CICD规划字段
     batch_files: List[str]  # 批处理文件列表
+    batch_inputs: List[Dict[str, Any]]  # 批处理输入元数据（包含 phase_b_entities）
     prompt_strategy: str  # 提示词策略
     main_rounds: List[str]  # 主轮次列表
     main_system_prompt: str  # 主系统提示
