@@ -1364,7 +1364,7 @@ class LLMInvocationAgent(BaseAgent):
 
                             augment_prompt = self._build_augment_prompt(static_response, tool_instructions, entity)
                             print(f"  [Debug] Augment prompt 长度: {len(augment_prompt)} 字符")
-                            print(f"  [Debug] Augment prompt 前 200 字符: {augment_prompt[:200]}")
+                            print(f"  [Debug] Augment prompt 完整内容:\n{augment_prompt}")
                             print(f"  [Debug] 可用工具数量: {len(tools)}")
                             print(f"  [Debug] 工具列表: {[t.name for t in tools]}")
 
@@ -1376,10 +1376,10 @@ class LLMInvocationAgent(BaseAgent):
                             )
 
                             print(f"  [Debug] Entity response 长度: {len(entity_response)} 字符")
-                            print(f"  [Debug] Entity response 内容: {entity_response[:200] if entity_response else 'EMPTY'}")
+                            print(f"  [Debug] Entity response 完整内容: {entity_response if entity_response else 'EMPTY'}")
                             print(f"  [Debug] Entity calls 数量: {len(entity_calls)}")
                             if entity_calls:
-                                print(f"  [Debug] Entity calls: {entity_calls}")
+                                print(f"  [Debug] Entity calls 完整内容: {entity_calls}")
 
                             called_tools = {c.get("tool") for c in entity_calls}
                             missing_tools = [t for t in entity.get("required_tools", []) if t not in called_tools]
