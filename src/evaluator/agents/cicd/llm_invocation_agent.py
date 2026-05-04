@@ -1376,6 +1376,7 @@ class LLMInvocationAgent(BaseAgent):
                             )
 
                             print(f"  [Debug] Entity response 长度: {len(entity_response)} 字符")
+                            print(f"  [Debug] Entity response 内容: {entity_response[:200] if entity_response else 'EMPTY'}")
                             print(f"  [Debug] Entity calls 数量: {len(entity_calls)}")
                             if entity_calls:
                                 print(f"  [Debug] Entity calls: {entity_calls}")
