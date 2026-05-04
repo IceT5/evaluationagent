@@ -1456,21 +1456,25 @@ class LLMInvocationAgent(BaseAgent):
         entity_type = entity.get("entity_type", "entity")
 
         base_prompt = (
-            "基于以下静态分析结果，请仅对指定 entity 补充缺失的深度证据，不要重写或改写原有静态结果。\n\n"
-            f"静态分析结果：\n{static_response}\n\n"
+            f"你需要对 {entity_type} `{entity_name}` 进行深度补证分析。\n\n"
+            f"**当前静态分析结果**：\n{static_response}\n\n"
             f"{tool_instructions}\n\n"
-            f"当前只允许补证的对象：{entity_type} `{entity_name}`\n"
         )
 
         if mode == "required":
-            base_prompt += "**重要：该 entity 存在明确证据缺口，必须至少完成一项有效工具补证。**\n\n"
+            base_prompt += "**⚠️ 强制要求：该 entity 存在明确证据缺口，你必须使用工具进行补证，不能跳过。**\n\n"
 
         if reasons:
             base_prompt += f"**证据缺口原因**：{', '.join(reasons)}\n"
-        if allowed_tools:
-            base_prompt += f"**允许工具**：{', '.join(allowed_tools)}\n"
+            base_prompt += "这些缺口必须通过工具调用来填补。\n\n"
+
         if required_tools:
-            base_prompt += f"**最低要求工具**：{', '.join(required_tools)}\n"
+            base_prompt += f"**必须使用的工具**：{', '.join(required_tools)}\n"
+            base_prompt += f"你必须至少调用以下工具之一：{', '.join(required_tools)}\n\n"
+
+        if allowed_tools:
+            base_prompt += f"**允许使用的工具**：{', '.join(allowed_tools)}\n\n"
+
         if target_paths:
             formatted_targets = []
             for target in target_paths[:10]:
@@ -1479,11 +1483,23 @@ class LLMInvocationAgent(BaseAgent):
                 elif target.get('kind') == 'external_ci':
                     formatted_targets.append(f"{target.get('system')}:{target.get('pipeline')}")
             if formatted_targets:
-                base_prompt += f"**优先补证目标**：{', '.join(formatted_targets)}\n"
-        if synthesis_focus:
-            base_prompt += f"**补证重点**：{'；'.join(synthesis_focus)}\n"
+                base_prompt += f"**需要补证的目标**：\n"
+                for t in formatted_targets:
+                    base_prompt += f"  - {t}\n"
+                base_prompt += "\n"
 
-        base_prompt += "\n不要扩展到其他 workflow 或 script。只输出该 entity 的增量补证内容。"
+        if synthesis_focus:
+            base_prompt += f"**补证重点**：{'；'.join(synthesis_focus)}\n\n"
+
+        base_prompt += (
+            "**你的任务**：\n"
+            "1. 使用上述工具获取完整的证据\n"
+            "2. 基于工具返回的结果，补充静态分析中缺失的信息\n"
+            "3. 只输出该 entity 的增量补证内容，不要重写原有静态结果\n"
+            "4. 不要扩展到其他 workflow 或 script\n\n"
+            "**重要**：如果你认为不需要补证，请说明原因。但如果标记为 required 模式，你必须使用工具。\n"
+        )
+
         return base_prompt
 
     def _detect_deepening_cues(self, prompt: str) -> Dict[str, bool]:
