@@ -1456,53 +1456,45 @@ class LLMInvocationAgent(BaseAgent):
         entity_name = entity.get("name") or entity.get("entity_id")
         entity_type = entity.get("entity_type", "entity")
 
-        base_prompt = (
-            f"你需要对 {entity_type} `{entity_name}` 进行深度补证分析。\n\n"
-            f"**当前静态分析结果**：\n{static_response}\n\n"
-            f"{tool_instructions}\n\n"
-        )
-
-        if mode == "required":
-            base_prompt += "**⚠️ 强制要求：该 entity 存在明确证据缺口，你必须使用工具进行补证，不能跳过。**\n\n"
-
-        if reasons:
-            base_prompt += f"**证据缺口原因**：{', '.join(reasons)}\n"
-            base_prompt += "这些缺口必须通过工具调用来填补。\n\n"
-
-        if required_tools:
-            base_prompt += f"**必须使用的工具**：{', '.join(required_tools)}\n"
-            base_prompt += f"你必须至少调用以下工具之一：{', '.join(required_tools)}\n\n"
-
-        if allowed_tools:
-            base_prompt += f"**允许使用的工具**：{', '.join(allowed_tools)}\n\n"
-
+        # 构建目标路径列表
+        formatted_targets = []
         if target_paths:
-            formatted_targets = []
             for target in target_paths[:10]:
                 if target.get('kind') == 'script':
                     formatted_targets.append(target.get('path', ''))
                 elif target.get('kind') == 'external_ci':
                     formatted_targets.append(f"{target.get('system')}:{target.get('pipeline')}")
+
+        base_prompt = f"# 任务：补证 {entity_type} `{entity_name}`\n\n"
+
+        if mode == "required":
+            base_prompt += "⚠️ **这是强制任务，你必须使用工具。**\n\n"
+
+        base_prompt += f"## 问题\n\n当前静态分析存在以下证据缺口：\n"
+        for reason in reasons:
+            base_prompt += f"- {reason}\n"
+        base_prompt += "\n"
+
+        if formatted_targets:
+            base_prompt += f"## 需要补证的文件\n\n"
+            for t in formatted_targets:
+                base_prompt += f"- `{t}`\n"
+            base_prompt += "\n"
+
+        if required_tools:
+            base_prompt += f"## 必须使用的工具\n\n"
+            base_prompt += f"你必须调用以下工具：`{required_tools[0]}`\n\n"
             if formatted_targets:
-                base_prompt += f"**需要补证的目标**：\n"
-                for t in formatted_targets:
-                    base_prompt += f"  - {t}\n"
-                base_prompt += "\n"
+                base_prompt += f"示例调用：\n```\n{required_tools[0]}(path=\"{formatted_targets[0]}\")\n```\n\n"
 
-        if synthesis_focus:
-            base_prompt += f"**补证重点**：{'；'.join(synthesis_focus)}\n\n"
+        base_prompt += f"## 可用工具\n\n{tool_instructions}\n\n"
 
-        base_prompt += (
-            "**你的任务**：\n"
-            "1. **立即使用工具**获取完整的证据（不要先解释你要做什么，直接调用工具）\n"
-            "2. 基于工具返回的结果，补充静态分析中缺失的信息\n"
-            "3. 只输出该 entity 的增量补证内容，不要重写原有静态结果\n"
-            "4. 不要扩展到其他 workflow 或 script\n\n"
-            "**重要**：\n"
-            "- 不要说\"我将要...\"或\"首先...\"，直接调用工具\n"
-            "- 如果标记为 required 模式，你必须使用工具，不能跳过\n"
-            "- 如果你认为不需要补证，请在使用工具后说明原因\n"
-        )
+        base_prompt += f"## 当前静态分析结果\n\n{static_response}\n\n"
+
+        base_prompt += "## 你的任务\n\n"
+        base_prompt += "1. 调用工具获取完整内容\n"
+        base_prompt += "2. 基于工具结果补充缺失信息\n"
+        base_prompt += "3. 只输出增量内容，不要重复静态分析\n"
 
         return base_prompt
 
