@@ -1223,6 +1223,14 @@ class LLMInvocationAgent(BaseAgent):
 
         print(f"  [Hybrid] 混合模式：{len(prompts)} 个批次（静态 Prompt + 可选 Tool Use）")
 
+        # 统计 Phase B entity 信息
+        total_entities = sum(len(meta.get('phase_b_entities', [])) for meta in batch_inputs)
+        enabled_entities = sum(len([e for e in meta.get('phase_b_entities', []) if e.get('enabled')]) for meta in batch_inputs)
+        required_entities = sum(len([e for e in meta.get('phase_b_entities', []) if e.get('phase_b_mode') == 'required']) for meta in batch_inputs)
+
+        if total_entities > 0:
+            print(f"  [Phase B] 总计: {total_entities} 个 entities, {enabled_entities} 个 enabled, {required_entities} 个 required")
+
         # 并发处理每个批次
         def create_task(prompt_data: Dict[str, Any], index: int, total: int):
             def task():
@@ -1329,7 +1337,18 @@ class LLMInvocationAgent(BaseAgent):
                         entity_markdowns = []
                         for entity in active_entities:
                             entity_name = entity.get("name") or entity.get("entity_id")
-                            print(f"  [TwoStage-{index}/{total}]   补证 entity: {entity_name}")
+                            mode = entity.get("phase_b_mode", "optional")
+                            reasons = entity.get("reasons", [])
+                            required_tools = entity.get("required_tools", [])
+                            target_paths = entity.get("target_paths", [])
+
+                            print(f"  [TwoStage-{index}/{total}]   Entity: {entity_name}")
+                            print(f"  [TwoStage-{index}/{total}]     Mode: {mode}")
+                            print(f"  [TwoStage-{index}/{total}]     Reasons: {', '.join(reasons) if reasons else 'none'}")
+                            print(f"  [TwoStage-{index}/{total}]     Required tools: {', '.join(required_tools) if required_tools else 'none'}")
+                            if target_paths:
+                                print(f"  [TwoStage-{index}/{total}]     Target paths: {len(target_paths)} items")
+
                             augment_prompt = self._build_augment_prompt(static_response, tool_instructions, entity)
                             entity_response, entity_calls = self.llm.chat_with_tools_limited(
                                 initial_prompt=augment_prompt,
@@ -1339,6 +1358,12 @@ class LLMInvocationAgent(BaseAgent):
                             )
                             called_tools = {c.get("tool") for c in entity_calls}
                             missing_tools = [t for t in entity.get("required_tools", []) if t not in called_tools]
+
+                            # 打印工具调用结果
+                            print(f"  [TwoStage-{index}/{total}]     Tools called: {', '.join(sorted(called_tools)) if called_tools else 'none'}")
+                            if missing_tools:
+                                print(f"  [TwoStage-{index}/{total}]     ⚠️  Missing required tools: {', '.join(missing_tools)}")
+
                             entity_diagnostics = []
                             if entity.get("phase_b_mode") == "required" and missing_tools:
                                 entity_diagnostics.append(f"缺少工具调用 {missing_tools}")

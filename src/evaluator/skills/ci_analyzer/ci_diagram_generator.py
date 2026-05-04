@@ -140,6 +140,16 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
                     related_script_objs.append(script)
             phase_b_entities.append(_build_workflow_phase_b_entity(raw_data, wf_name, wf_scripts))
 
+        # 打印 Phase B entity 信息
+        enabled_entities = [e for e in phase_b_entities if e.get('enabled')]
+        if enabled_entities:
+            print(f"  [Phase B] Workflow batch {batch_idx}: {len(enabled_entities)}/{len(phase_b_entities)} entities enabled")
+            for entity in enabled_entities:
+                mode = entity.get('phase_b_mode', 'optional')
+                reasons = entity.get('reasons', [])
+                tools = entity.get('required_tools', [])
+                print(f"    - {entity['name']}: mode={mode}, reasons={reasons[:2]}, tools={tools}")
+
         batch_inputs.append({
             "path": batch_file,
             "batch_type": "workflow_detail",
@@ -178,6 +188,16 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
             _build_script_phase_b_entity(raw_data, script)
             for script in batch_scripts
         ]
+
+        # 打印 Phase B entity 信息
+        enabled_entities = [e for e in phase_b_entities if e.get('enabled')]
+        if enabled_entities:
+            print(f"  [Phase B] Script batch {i+1}: {len(enabled_entities)}/{len(phase_b_entities)} entities enabled")
+            for entity in enabled_entities:
+                mode = entity.get('phase_b_mode', 'optional')
+                reasons = entity.get('reasons', [])
+                tools = entity.get('required_tools', [])
+                print(f"    - {entity['name']}: mode={mode}, reasons={reasons[:2]}, tools={tools}")
 
         batch_inputs.append({
             "path": batch_file,
