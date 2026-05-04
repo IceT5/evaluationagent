@@ -1034,6 +1034,8 @@ class LLMInvocationAgent(BaseAgent):
             if batch_inputs:
                 print(f"  [Debug LLM] batch_inputs[0] keys: {list(batch_inputs[0].keys())}")
             enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
+            print(f"  [Debug] batch_tool_use_enabled: {config.batch_tool_use_enabled if config else 'NO_CONFIG'}")
+            print(f"  [Debug] enable_tool_use: {enable_tool_use}")
             batch_responses = self._hybrid_batch_call(batch_files, ci_data, enable_tool_use, project_path, batch_inputs)
             results.extend(batch_responses)
 

@@ -99,8 +99,7 @@ class Config:
 
     # === Batch Tool Use 配置 ===
     # 是否启用 batch 阶段的 Tool Use 辅助
-    # 注意：当前实现存在问题，暂时禁用
-    batch_tool_use_enabled: bool = False  # 暂时禁用
+    batch_tool_use_enabled: bool = True  # 启用 Tool Use
     # Tool Use 最大迭代次数
     batch_tool_use_max_iterations: int = 15
     # Tool Use 超时时间（秒）
@@ -168,7 +167,7 @@ class Config:
             max_single_prompt_ratio=get_float("EVAL_MAX_SINGLE_PROMPT_RATIO", 0.7),
             max_batch_prompt_ratio=get_float("EVAL_MAX_BATCH_PROMPT_RATIO", 0.5),
             # Batch Tool Use 配置
-            batch_tool_use_enabled=parse_bool_env(os.getenv("EVAL_BATCH_TOOL_USE_ENABLED", "true")) or True,
+            batch_tool_use_enabled=parse_bool_env(os.getenv("EVAL_BATCH_TOOL_USE_ENABLED", "true")),
             batch_tool_use_max_iterations=get_int("EVAL_BATCH_TOOL_USE_MAX_ITERATIONS", 15),
             batch_tool_use_timeout=get_int("EVAL_BATCH_TOOL_USE_TIMEOUT", 300),
         )
