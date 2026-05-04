@@ -1363,12 +1363,23 @@ class LLMInvocationAgent(BaseAgent):
                                 print(f"  [TwoStage-{index}/{total}]     Target paths: {len(target_paths)} items")
 
                             augment_prompt = self._build_augment_prompt(static_response, tool_instructions, entity)
+                            print(f"  [Debug] Augment prompt 长度: {len(augment_prompt)} 字符")
+                            print(f"  [Debug] Augment prompt 前 200 字符: {augment_prompt[:200]}")
+                            print(f"  [Debug] 可用工具数量: {len(tools)}")
+                            print(f"  [Debug] 工具列表: {[t.name for t in tools]}")
+
                             entity_response, entity_calls = self.llm.chat_with_tools_limited(
                                 initial_prompt=augment_prompt,
                                 tools=tools,
                                 max_iterations=max_iterations,
                                 timeout=timeout,
                             )
+
+                            print(f"  [Debug] Entity response 长度: {len(entity_response)} 字符")
+                            print(f"  [Debug] Entity calls 数量: {len(entity_calls)}")
+                            if entity_calls:
+                                print(f"  [Debug] Entity calls: {entity_calls}")
+
                             called_tools = {c.get("tool") for c in entity_calls}
                             missing_tools = [t for t in entity.get("required_tools", []) if t not in called_tools]
 
