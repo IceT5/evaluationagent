@@ -1030,6 +1030,9 @@ class LLMInvocationAgent(BaseAgent):
             ci_data = state.get("ci_data") or {}
             project_path = state.get("project_path") or ""
             batch_inputs = state.get("batch_inputs", [])
+            print(f"  [Debug LLM] 从 state 获取 batch_inputs 数量: {len(batch_inputs)}")
+            if batch_inputs:
+                print(f"  [Debug LLM] batch_inputs[0] keys: {list(batch_inputs[0].keys())}")
             enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
             batch_responses = self._hybrid_batch_call(batch_files, ci_data, enable_tool_use, project_path, batch_inputs)
             results.extend(batch_responses)

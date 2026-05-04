@@ -105,9 +105,15 @@ class AnalysisPlanningAgent(BaseAgent):
         batch_files = prompt_info.get("batch_files", [])
         batch_inputs = prompt_info.get("batch_inputs", [])
         all_files = prompt_info.get("all_files", [])
-        
+
         print(f"  [Planning] 生成了 {len(all_files)} 个文件 (main: {len(main_rounds)} rounds, batch: {len(batch_files)})")
-        
+        print(f"  [Debug Planning] batch_inputs 数量: {len(batch_inputs)}")
+        if batch_inputs:
+            print(f"  [Debug Planning] batch_inputs[0] keys: {list(batch_inputs[0].keys())}")
+            print(f"  [Debug Planning] batch_inputs[0] path: {batch_inputs[0].get('path', 'NO_PATH')}")
+            entities = batch_inputs[0].get('phase_b_entities', [])
+            print(f"  [Debug Planning] batch_inputs[0] phase_b_entities 数量: {len(entities)}")
+
         return {
             **state,
             "strategy": "multi_round",
