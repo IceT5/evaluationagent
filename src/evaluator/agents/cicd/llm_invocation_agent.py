@@ -1224,12 +1224,20 @@ class LLMInvocationAgent(BaseAgent):
         print(f"  [Hybrid] 混合模式：{len(prompts)} 个批次（静态 Prompt + 可选 Tool Use）")
 
         # 统计 Phase B entity 信息
+        print(f"  [Debug] batch_inputs 数量: {len(batch_inputs)}")
         total_entities = sum(len(meta.get('phase_b_entities', [])) for meta in batch_inputs)
         enabled_entities = sum(len([e for e in meta.get('phase_b_entities', []) if e.get('enabled')]) for meta in batch_inputs)
         required_entities = sum(len([e for e in meta.get('phase_b_entities', []) if e.get('phase_b_mode') == 'required']) for meta in batch_inputs)
 
+        print(f"  [Debug] total_entities: {total_entities}, enabled: {enabled_entities}, required: {required_entities}")
         if total_entities > 0:
             print(f"  [Phase B] 总计: {total_entities} 个 entities, {enabled_entities} 个 enabled, {required_entities} 个 required")
+        else:
+            print(f"  [Debug] 没有 Phase B entities，检查 batch_inputs 内容")
+            if batch_inputs:
+                sample = batch_inputs[0]
+                print(f"  [Debug] batch_inputs[0] keys: {list(sample.keys())}")
+                print(f"  [Debug] batch_inputs[0]['phase_b_entities']: {sample.get('phase_b_entities', 'NOT_FOUND')}")
 
         # 并发处理每个批次
         def create_task(prompt_data: Dict[str, Any], index: int, total: int):
