@@ -264,7 +264,13 @@ class TestQualityCheckAgent:
                             },
                         ],
                         "connections": [],
-                    }
+                    },
+                    "summary_input_data": {
+                        "scores": {"overall": 80},
+                        "strengths": ["CI 覆盖完整"],
+                        "weaknesses": [],
+                        "recommendations": [],
+                    },
                 }
             },
             "report_contract": {"sections": []},
