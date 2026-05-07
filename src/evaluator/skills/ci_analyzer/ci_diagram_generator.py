@@ -132,7 +132,7 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
         seen_script_paths = set()
         phase_b_entities = []
         for wf_name in batch_names:
-            wf_scripts = _get_workflow_related_scripts(wf_name, all_scripts)
+            wf_scripts = _get_workflow_related_scripts(wf_name, all_scripts, raw_data)
             for script in wf_scripts:
                 script_path = script.get("path", "")
                 if script_path and script_path not in seen_script_paths:
@@ -482,7 +482,7 @@ on:
     
     batch_related_scripts = []
     for wf_name in batch_names:
-        related = _get_workflow_related_scripts(wf_name, scripts)
+        related = _get_workflow_related_scripts(wf_name, scripts, raw_data)
         batch_related_scripts.extend(related)
     
     # 去重并输出
@@ -597,25 +597,95 @@ def _format_workflow_detail(wf_name: str, wf: Dict, scripts: List[dict] = None) 
     return result
 
 
-def _get_workflow_related_scripts(wf_name: str, scripts: List[dict]) -> List[dict]:
-    """获取与 workflow 相关的所有脚本（直接 + 间接调用）
-    
+def _get_workflow_related_scripts(
+    wf_name: str,
+    scripts: List[dict],
+    raw_data: Dict = None,
+) -> List[dict]:
+    """获取与 workflow 相关的所有脚本（直接 + composite action + workflow_call 间接）
+
+    匹配策略（三类）：
+    1. 直接调用：called_by 中有 "{wf_name}::" 前缀
+    2. Composite action 关联：workflow 通过 uses: ./.github/actions/<name> 调用本仓库
+       composite action，该 action 目录下的脚本也纳入
+    3. workflow_call 间接（一层）：workflow 通过 calls_workflows 调用子 workflow，
+       子 workflow 的直接关联脚本也纳入
+
     Args:
-        wf_name: workflow 名称
+        wf_name: workflow 名称（如 "ci-pull-request.yml"）
         scripts: 所有脚本列表
-    
+        raw_data: 完整 ci_data，用于查找 composite action 和子 workflow 信息
+
     Returns:
-        相关脚本列表
+        相关脚本列表（去重）
     """
-    related = []
+    related_paths: set = set()
+    related: List[dict] = []
+
+    def _add(script: dict) -> None:
+        p = script.get("path", "")
+        if p and p not in related_paths:
+            related_paths.add(p)
+            related.append(script)
+
+    # ── 第一类：直接调用 ──────────────────────────────────────────────────────
     for script in scripts:
         for caller in script.get("called_by", []):
-            # 直接调用：workflow::job
-            # 间接调用：workflow::job→system:pipeline
             if caller.startswith(f"{wf_name}::"):
-                if script not in related:
-                    related.append(script)
+                _add(script)
                 break
+
+    if raw_data is None:
+        return related
+
+    workflows = raw_data.get("workflows", {}) or {}
+    wf_data = workflows.get(wf_name, {}) or {}
+
+    # ── 第二类：composite action 关联 ────────────────────────────────────────
+    # 收集该 workflow 所有 job 里调用的本仓库 composite action 名称
+    local_action_names: set = set()
+    for job in (wf_data.get("jobs", {}) or {}).values():
+        for action_ref in (job.get("calls_actions", []) or []):
+            # 格式：local:<action-name>  或  ./.github/actions/<name>
+            if action_ref.startswith("local:"):
+                local_action_names.add(action_ref[len("local:"):])
+            elif action_ref.startswith("./.github/actions/"):
+                local_action_names.add(action_ref.split("/")[-1])
+
+    if local_action_names:
+        for script in scripts:
+            script_path = script.get("path", "") or ""
+            # composite action 脚本路径通常含 .github/actions/<name>/
+            for action_name in local_action_names:
+                action_dir = f".github/actions/{action_name}/".replace("/", "\\")
+                action_dir_fwd = f".github/actions/{action_name}/"
+                if action_dir in script_path or action_dir_fwd in script_path:
+                    _add(script)
+                    break
+
+    # ── 第三类：workflow_call 间接（一层）────────────────────────────────────
+    # 收集该 workflow 通过 calls_workflows 调用的子 workflow 名称
+    child_wf_names: set = set()
+    for job in (wf_data.get("jobs", {}) or {}).values():
+        for wf_ref in (job.get("calls_workflows", []) or []):
+            # 格式：./.github/workflows/<name>.yml  或  直接文件名
+            child_name = wf_ref.split("/")[-1] if "/" in wf_ref else wf_ref
+            if child_name:
+                child_wf_names.add(child_name)
+        # job 级 uses 字段（reusable workflow）
+        job_uses = job.get("uses", "") or ""
+        if job_uses and (".github/workflows/" in job_uses or job_uses.endswith(".yml")):
+            child_name = job_uses.split("/")[-1]
+            if child_name:
+                child_wf_names.add(child_name)
+
+    for child_name in child_wf_names:
+        for script in scripts:
+            for caller in script.get("called_by", []):
+                if caller.startswith(f"{child_name}::"):
+                    _add(script)
+                    break
+
     return related
 
 
@@ -765,7 +835,8 @@ def _calculate_script_detail_size(script: Dict) -> int:
 def _calculate_workflow_detail_size(
     wf_name: str,
     wf: Dict,
-    scripts: List[dict]
+    scripts: List[dict],
+    raw_data: Dict = None,
 ) -> int:
     """计算单个 workflow 详细信息的大小
     
@@ -789,7 +860,7 @@ def _calculate_workflow_detail_size(
             size += len(step.get("run", ""))
     
     # 相关脚本大小
-    related_scripts = _get_workflow_related_scripts(wf_name, scripts)
+    related_scripts = _get_workflow_related_scripts(wf_name, scripts, raw_data)
     for script in related_scripts:
         size += _calculate_script_detail_size(script)
     
@@ -829,7 +900,7 @@ def _split_workflows_by_tokens(
     
     for wf_name in workflow_names:
         # 计算该 workflow 的详细信息大小
-        wf_size = _calculate_workflow_detail_size(wf_name, workflows[wf_name], scripts)
+        wf_size = _calculate_workflow_detail_size(wf_name, workflows[wf_name], scripts, raw_data)
         
         # 检查是否需要新开批次
         if current_size + wf_size > max_batch_tokens and current_batch:
@@ -2158,13 +2229,27 @@ def _build_workflow_phase_b_entity(
     wf_name: str,
     related_scripts: List[dict],
 ) -> Dict[str, Any]:
-    """为单个 workflow 构建 entity 级 Phase B 元数据。"""
+    """为单个 workflow 构建 entity 级 Phase B 元数据。
+
+    触发条件（证据缺口驱动，非字符数驱动）：
+    1. truncated_script_preview   — 关联脚本被物理截断（> 10KB 可执行脚本）
+    2. external_ci_summary_only   — workflow 调用了外部 CI 系统
+    3. workflow_call_chain        — job 通过 uses: 调用 reusable workflow（被调用方行为不在本 prompt）
+    4. composite_action_opaque    — 调用了本仓库 composite action 但 action 行为不透明
+    5. complex_matrix_or_condition — job 有 matrix 策略或非平凡 if 条件
+    6. multi_job_implicit_dependency — job 间有 needs + outputs 隐式数据流
+    """
     reasons = []
     required_tools = []
     allowed_tools = []
     target_paths = []
     synthesis_focus = []
 
+    workflows = raw_data.get("workflows", {}) or {}
+    wf_data = workflows.get(wf_name, {}) or {}
+    jobs = wf_data.get("jobs", {}) or {}
+
+    # ── 条件 1：关联脚本被物理截断 ──────────────────────────────────────────
     for script in related_scripts:
         script_type = script.get("type", "")
         content = script.get("content", "") or ""
@@ -2180,6 +2265,7 @@ def _build_workflow_phase_b_entity(
                 target_paths.append({"kind": "script", "path": script_path})
                 synthesis_focus.append(f"补充 {script_path} 的完整脚本逻辑")
 
+    # ── 条件 2：外部 CI 调用 ─────────────────────────────────────────────────
     external_calls = _get_workflow_external_ci_calls(wf_name, raw_data.get("scripts", []) or [])
     if external_calls:
         if "external_ci_summary_only" not in reasons:
@@ -2197,6 +2283,107 @@ def _build_workflow_phase_b_entity(
             })
             synthesis_focus.append(f"补充外部 CI {key} 的配置与调用关系")
 
+    # ── 条件 3：workflow_call 嵌套（reusable workflow）───────────────────────
+    # job 里有 uses: ./.github/workflows/xxx.yml 或 org/repo/.github/workflows/xxx.yml
+    called_wf_names = []
+    for job_name, job in jobs.items():
+        job_uses = (job.get("uses") or "").strip()
+        if job_uses and (".github/workflows/" in job_uses or job_uses.endswith(".yml")):
+            child_name = job_uses.split("/")[-1]
+            if child_name and child_name != wf_name:
+                called_wf_names.append(child_name)
+        # calls_workflows 字段（extractor 归一化后）
+        for wf_ref in (job.get("calls_workflows", []) or []):
+            child_name = wf_ref.split("/")[-1] if "/" in wf_ref else wf_ref
+            if child_name and child_name != wf_name and child_name not in called_wf_names:
+                called_wf_names.append(child_name)
+    if called_wf_names:
+        if "workflow_call_chain" not in reasons:
+            reasons.append("workflow_call_chain")
+        for tool_name in ["get_workflow_detail", "get_batch_workflows"]:
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        for child_name in called_wf_names:
+            target_paths.append({"kind": "workflow", "path": child_name})
+        synthesis_focus.append(f"补充被调用 workflow 的 job 行为：{', '.join(called_wf_names)}")
+
+    # ── 条件 4：composite action 行为不透明 ──────────────────────────────────
+    # 调用了本仓库 composite action，但 related_scripts 里没有来自该 action 目录的脚本
+    local_action_names = []
+    for job in jobs.values():
+        for action_ref in (job.get("calls_actions", []) or []):
+            if action_ref.startswith("local:"):
+                local_action_names.append(action_ref[len("local:"):])
+            elif action_ref.startswith("./.github/actions/"):
+                local_action_names.append(action_ref.split("/")[-1])
+    opaque_actions = []
+    for action_name in local_action_names:
+        action_dir_fwd = f".github/actions/{action_name}/"
+        action_dir_back = f".github/actions/{action_name}\\"
+        has_script = any(
+            action_dir_fwd in (s.get("path") or "") or action_dir_back in (s.get("path") or "")
+            for s in related_scripts
+        )
+        if not has_script and action_name not in opaque_actions:
+            opaque_actions.append(action_name)
+    if opaque_actions:
+        if "composite_action_opaque" not in reasons:
+            reasons.append("composite_action_opaque")
+        for tool_name in ["get_script_content", "read_script_raw"]:
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        for action_name in opaque_actions:
+            target_paths.append({"kind": "composite_action", "name": action_name})
+        synthesis_focus.append(f"补充 composite action 行为：{', '.join(opaque_actions)}")
+
+    # ── 条件 5：matrix 策略或复杂 if 条件 ───────────────────────────────────
+    has_matrix = False
+    has_complex_if = False
+    for job_name, job in jobs.items():
+        strategy = job.get("strategy") or {}
+        if strategy.get("matrix"):
+            has_matrix = True
+        job_if = (job.get("if") or "").strip()
+        # 非平凡 if：包含 &&、||、函数调用、github.event 等
+        if job_if and any(tok in job_if for tok in ["&&", "||", "github.event", "contains(", "startsWith(", "=="]):
+            has_complex_if = True
+    if has_matrix or has_complex_if:
+        if "complex_matrix_or_condition" not in reasons:
+            reasons.append("complex_matrix_or_condition")
+        for tool_name in ["get_workflow_detail"]:
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        if has_matrix:
+            synthesis_focus.append("补充 matrix 策略的完整维度与组合")
+        if has_complex_if:
+            synthesis_focus.append("补充 job 条件分支的触发逻辑")
+
+    # ── 条件 6：job 间隐式数据流（needs + outputs）───────────────────────────
+    jobs_with_outputs = {
+        job_name for job_name, job in jobs.items()
+        if job.get("outputs")
+    }
+    jobs_with_needs = {
+        job_name for job_name, job in jobs.items()
+        if job.get("needs")
+    }
+    implicit_deps = jobs_with_outputs & {
+        dep
+        for job_name in jobs_with_needs
+        for dep in (
+            [jobs[job_name]["needs"]] if isinstance(jobs[job_name].get("needs"), str)
+            else (jobs[job_name].get("needs") or [])
+        )
+        if dep in jobs_with_outputs
+    }
+    if implicit_deps:
+        if "multi_job_implicit_dependency" not in reasons:
+            reasons.append("multi_job_implicit_dependency")
+        for tool_name in ["get_workflow_detail"]:
+            if tool_name not in allowed_tools:
+                allowed_tools.append(tool_name)
+        synthesis_focus.append(f"补充 job 间 outputs 数据流：{', '.join(sorted(implicit_deps))}")
+
     return {
         "entity_id": f"workflow:{wf_name}",
         "entity_type": "workflow",
@@ -2213,7 +2400,15 @@ def _build_workflow_phase_b_entity(
 
 
 def _build_script_phase_b_entity(raw_data: Dict, script: Dict[str, Any]) -> Dict[str, Any]:
-    """为单个 script 构建 entity 级 Phase B 元数据。"""
+    """为单个 script 构建 entity 级 Phase B 元数据。
+
+    触发条件（证据缺口驱动）：
+    1. truncated_script_preview  — 可执行脚本被物理截断（> 10KB），去掉 called_by 非空限制
+    2. truncated_config_preview  — 配置文件被物理截断（> 50KB）
+    3. external_ci_summary_only  — 被外部 CI 系统调用
+    4. deep_call_chain           — 在 script_call_graph 中下游深度 ≥ 2
+    5. shared_by_multiple_workflows — 被 ≥ 2 个不同 workflow 调用
+    """
     reasons = []
     required_tools = []
     allowed_tools = []
@@ -2225,19 +2420,28 @@ def _build_script_phase_b_entity(raw_data: Dict, script: Dict[str, Any]) -> Dict
     called_by = script.get("called_by", []) or []
     script_path = script.get("path", "")
 
-    if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and called_by and len(content) > 10000:
+    # ── 条件 1：可执行脚本被物理截断（去掉 called_by 非空限制）────────────────
+    if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and len(content) > 10000:
         reasons.append("truncated_script_preview")
-        required_tools.append("read_script_raw")
-        allowed_tools.extend(["read_script_raw", "get_script_call_chain"])
+        if "read_script_raw" not in required_tools:
+            required_tools.append("read_script_raw")
+        for t in ["read_script_raw", "get_script_call_chain"]:
+            if t not in allowed_tools:
+                allowed_tools.append(t)
         target_paths.append({"kind": "script", "path": script_path})
         synthesis_focus.append(f"补充 {script_path} 的完整内容与调用链")
+
+    # ── 条件 2：配置文件被物理截断 ───────────────────────────────────────────
     elif script_type in [".yaml", ".yml", ".json"] and len(content) > 50 * 1024:
         reasons.append("truncated_config_preview")
-        required_tools.append("read_script_raw")
-        allowed_tools.append("read_script_raw")
+        if "read_script_raw" not in required_tools:
+            required_tools.append("read_script_raw")
+        if "read_script_raw" not in allowed_tools:
+            allowed_tools.append("read_script_raw")
         target_paths.append({"kind": "script", "path": script_path})
         synthesis_focus.append(f"补充 {script_path} 的完整配置内容")
 
+    # ── 条件 3：被外部 CI 系统调用 ───────────────────────────────────────────
     external_callers = [
         c for c in called_by
         if any(ext in c.lower() for ext in ["jenkins", "gitlab", "circleci", "azure", "travis", "buildkite", "drone"])
@@ -2251,6 +2455,51 @@ def _build_script_phase_b_entity(raw_data: Dict, script: Dict[str, Any]) -> Dict
             if tool_name not in allowed_tools:
                 allowed_tools.append(tool_name)
         synthesis_focus.append(f"补充 {script_path} 关联的外部 CI 配置")
+
+    # ── 条件 4：在 script_call_graph 中下游深度 ≥ 2 ─────────────────────────
+    call_graph = raw_data.get("script_call_graph", {}) or {}
+    scripts_list = raw_data.get("scripts", []) or []
+    # 用 name 或 path 查找节点
+    script_name = script.get("name", "") or ""
+    node_key = script_name if script_name in call_graph else script_path
+    if node_key in call_graph:
+        # BFS 计算下游深度
+        visited = {node_key}
+        frontier = list(call_graph.get(node_key, []) or [])
+        depth = 0
+        while frontier and depth < 2:
+            depth += 1
+            next_frontier = []
+            for child in frontier:
+                if child not in visited:
+                    visited.add(child)
+                    next_frontier.extend(call_graph.get(child, []) or [])
+            frontier = next_frontier
+        if depth >= 2:
+            if "deep_call_chain" not in reasons:
+                reasons.append("deep_call_chain")
+            for t in ["get_script_call_chain", "get_script_content"]:
+                if t not in allowed_tools:
+                    allowed_tools.append(t)
+            synthesis_focus.append(f"补充 {script_path} 的多跳调用链结构")
+
+    # ── 条件 5：被 ≥ 2 个不同 workflow 调用 ─────────────────────────────────
+    # called_by 格式："{wf_name}::{job_name}" 或 "{wf_name}::{job_name}→..."
+    caller_workflows = set()
+    for caller in called_by:
+        # 取第一个 "::" 前的部分作为 workflow 名
+        wf_part = caller.split("::")[0] if "::" in caller else ""
+        if wf_part and wf_part.endswith(".yml"):
+            caller_workflows.add(wf_part)
+    if len(caller_workflows) >= 2:
+        if "shared_by_multiple_workflows" not in reasons:
+            reasons.append("shared_by_multiple_workflows")
+        for t in ["get_script_content", "search_workflows"]:
+            if t not in allowed_tools:
+                allowed_tools.append(t)
+        synthesis_focus.append(
+            f"{script_path} 被多个 workflow 共享（{', '.join(sorted(caller_workflows))}），需确认各调用场景差异"
+        )
 
     return {
         "entity_id": f"script:{script_path}",
