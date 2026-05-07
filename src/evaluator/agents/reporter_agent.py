@@ -2237,9 +2237,14 @@ class ReporterAgent(BaseAgent):
         return '\n'.join(sections)
 
     def _is_external_system_layer(self, layer_name: str) -> bool:
-        """判断是否为外部系统集成层"""
-        keywords = ['外部', 'external', 'jenkins', 'blossom', 'ci系统', '集成']
-        return any(kw.lower() in layer_name.lower() for kw in keywords)
+        """判断是否为外部系统集成层
+
+        只有明确的外部系统层才触发，避免"持续集成与测试"等包含"集成"的普通层误命中。
+        """
+        lowered = layer_name.lower()
+        # 精确短语匹配，避免"集成"单字误命中"持续集成与测试"
+        exact_phrases = ['外部系统', '外部集成', 'external system', 'jenkins', 'blossom', 'ci系统']
+        return any(phrase in lowered for phrase in exact_phrases)
     
     def _generate_external_system_details(self, ci_data: dict) -> str:
         """生成外部系统详细信息"""

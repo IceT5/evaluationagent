@@ -521,9 +521,9 @@ class StageOrganizationAgent(BaseAgent):
         workflow_details = {}
         
         patterns = [
-            r'(####\s+\d+\.\d+\s+(.+?)\s*\n)([\s\S]*?)(?=\n####\s+\d+\.\d+\s+|<!-- ARCHITECTURE_JSON|## 关键发现|## 附录)',
-            r'(####\s+([\w-]+\.yml)\s*\n)([\s\S]*?)(?=\n####\s+[\w-]+\.yml|<!-- ARCHITECTURE_JSON|## 关键发现|## 附录)',
-            r'(###\s+([\w-]+\.yml)\s*\n)([\s\S]*?)(?=\n###\s+[\w-]+\.yml|<!-- ARCHITECTURE_JSON|## 关键发现|## 附录)',
+            r'(####\s+\d+\.\d+\s+(.+?)\s*\n)([\s\S]*?)(?=\n####\s+\d+\.\d+\s+|<!-- ARCHITECTURE_JSON|\n##\s+)',
+            r'(####\s+([\w-]+\.yml)\s*\n)([\s\S]*?)(?=\n####\s+[\w-]+\.yml|<!-- ARCHITECTURE_JSON|\n##\s+)',
+            r'(###\s+([\w-]+\.yml)\s*\n)([\s\S]*?)(?=\n###\s+[\w-]+\.yml|<!-- ARCHITECTURE_JSON|\n##\s+)',
         ]
         
         for pattern in patterns:
