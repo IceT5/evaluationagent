@@ -922,6 +922,29 @@ class LLMInvocationAgent(BaseAgent):
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
 
+                # B4: 把 entity_tool_outputs 里的 incremental_markdown 回挂到对应 workflow 的 detail_markdown
+                orig_response = next(
+                    (r for r in responses if r.get("prompt_path") == prompt_path),
+                    None,
+                )
+                if orig_response:
+                    for eto in orig_response.get("entity_tool_outputs") or []:
+                        if eto.get("entity_type") != "workflow":
+                            continue
+                        incremental = (eto.get("incremental_markdown") or "").strip()
+                        if not incremental:
+                            continue
+                        wf_name = eto.get("name") or ""
+                        # entity_id 格式为 "workflow:xxx.yml"，name 直接是文件名
+                        if not wf_name:
+                            eid = eto.get("entity_id") or ""
+                            wf_name = eid.removeprefix("workflow:") if eid.startswith("workflow:") else eid
+                        if wf_name and wf_name in workflow_details_data["workflow_entries"]:
+                            entry = workflow_details_data["workflow_entries"][wf_name]
+                            existing = entry.get("detail_markdown", "")
+                            entry["detail_markdown"] = existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + incremental
+                            print(f"  [B4] 回挂 entity_tool_outputs → {wf_name} (+{len(incremental)} 字符)")
+
         if not script_analysis_data["scripts_section_markdown"]:
             script_analysis_data["scripts_section_markdown"] = "## 脚本目录索引\n\n未检测到独立脚本文件。\n"
         if not script_analysis_data["key_config_markdown"]:
@@ -1489,7 +1512,12 @@ class LLMInvocationAgent(BaseAgent):
 
         base_prompt += f"## 可用工具\n\n{tool_instructions}\n\n"
 
-        base_prompt += f"## 当前静态分析结果\n\n{static_response}\n\n"
+        # B1: 从静态输出里提取目标 entity 对应的片段，避免 LLM 在大量无关内容里搜索
+        entity_static_snippet = self._extract_entity_snippet(static_response, entity_name, entity_type)
+        if entity_static_snippet and len(entity_static_snippet) < len(static_response) * 0.8:
+            base_prompt += f"## 当前静态分析结果（{entity_name} 相关片段）\n\n{entity_static_snippet}\n\n"
+        else:
+            base_prompt += f"## 当前静态分析结果\n\n{static_response}\n\n"
 
         base_prompt += "## 你的任务\n\n"
         base_prompt += "1. 调用工具获取完整内容\n"
@@ -1497,6 +1525,49 @@ class LLMInvocationAgent(BaseAgent):
         base_prompt += "3. 只输出增量内容，不要重复静态分析\n"
 
         return base_prompt
+
+    def _extract_entity_snippet(self, static_response: str, entity_name: str, entity_type: str) -> str:
+        """从静态输出里提取目标 entity 对应的片段（B1：主体对齐）。
+
+        对于 workflow entity，按 heading 匹配 entity_name（文件名）；
+        对于 script entity，按路径关键词匹配。
+        返回匹配到的片段，若未找到则返回空字符串。
+        """
+        if not static_response or not entity_name:
+            return ""
+
+        if entity_type == "workflow":
+            # 匹配 ## / ### / #### entity_name 开头的 heading
+            heading_pattern = re.compile(
+                r'^(?:##|###|####)\s+(?:\d+(?:\.\d+)*\.?\s+)?' + re.escape(entity_name) + r'\s*$',
+                re.MULTILINE,
+            )
+            match = heading_pattern.search(static_response)
+            if not match:
+                return ""
+            start = match.start()
+            # 找下一个同级或更高级的标题（level 个 # 或更少）
+            level = len(re.match(r'^(#+)', match.group(0)).group(1))
+            next_heading = re.compile(
+                r'^#{1,' + str(level) + r'}\s+',
+                re.MULTILINE,
+            )
+            next_match = next_heading.search(static_response, match.end())
+            end = next_match.start() if next_match else len(static_response)
+            return static_response[start:end].strip()
+
+        elif entity_type == "script":
+            # 按脚本路径关键词匹配（取文件名部分）
+            script_basename = entity_name.split("/")[-1].split("\\")[-1]
+            # 找包含该脚本名的段落（前后各 500 字符）
+            idx = static_response.find(script_basename)
+            if idx == -1:
+                return ""
+            start = max(0, idx - 200)
+            end = min(len(static_response), idx + 1000)
+            return static_response[start:end].strip()
+
+        return ""
 
     def _detect_deepening_cues(self, prompt: str) -> Dict[str, bool]:
         """检测 batch prompt 中的增量深挖线索（仅诊断用途）"""
@@ -1580,30 +1651,29 @@ class LLMInvocationAgent(BaseAgent):
         ci_data: dict,
         ci_data_path: str = ""
     ) -> str:
-        """合并多个 LLM 响应
-        
-        注意: 此方法保留用于结果合并，但合并逻辑已移至 ResultMergingAgent。
-        CICDOrchestrator 负责编排 ResultMergingAgent，不在此 Agent 内直接调用。
+        """合并多个 LLM 响应，委托给 ResultMergingAgent 统一处理。
+
+        统一合并路径：所有合并逻辑（包括 entity_tool_outputs 补证内容、
+        script batch 多批次合并）都由 ResultMergingAgent.merge() 完成，
+        避免两条路径产出不一致。
         """
+        from evaluator.agents.cicd.result_merging_agent import ResultMergingAgent
         successful = [r for r in responses if r.get("success")]
         if not successful:
             print("  [ERROR] 所有 LLM 调用都失败")
             return ""
-        
+
         print(f"  [Merge] 成功响应数: {len(successful)}")
-        
-        merged_parts = []
         for r in successful:
-            response = r.get("response", "")
-            if response:
-                response = self._clean_trailing_headers(response)
-                merged_parts.append(response)
-                prompt_name = Path(r.get('prompt_path', 'unknown')).name
-                print(f"    - {prompt_name}: {len(response)} 字符")
-        
-        result = "\n\n---\n\n".join(merged_parts)
+            prompt_name = Path(r.get('prompt_path', 'unknown')).name
+            response_len = len(r.get('response') or r.get('static_response') or '')
+            entity_count = len(r.get('entity_tool_outputs') or [])
+            suffix = f", {entity_count} entity 补证" if entity_count else ""
+            print(f"    - {prompt_name}: {response_len} 字符{suffix}")
+
+        merging_agent = ResultMergingAgent()
+        result = merging_agent.merge(successful, ci_data, ci_data_path)
         print(f"  [Merge] 合并后长度: {len(result)} 字符")
-        
         return result
     
     def _clean_trailing_headers(self, content: str) -> str:

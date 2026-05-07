@@ -535,6 +535,11 @@ class ResultMergingAgent(BaseAgent):
         if scripts_section:
             merged.append(scripts_section)
 
+        # script batch 深度分析：追加各批次的分类/功能/工具脚本详情等非标准章节
+        script_deep_analysis = self._merge_script_deep_analysis(script_responses)
+        if script_deep_analysis:
+            merged.append(script_deep_analysis)
+
         return '\n\n'.join(merged)
     
     def _extract_section_by_lines(self, content: str, title_pattern: str) -> str:
@@ -825,9 +830,98 @@ class ResultMergingAgent(BaseAgent):
             return ""
         return "### 脚本配置优化建议\n\n" + "\n\n".join(all_parts)
 
+    # 已知的"标准"章节名，这些章节由专用方法处理，不在深度分析里重复
+    _STANDARD_SCRIPT_SECTIONS = {
+        "关键配置详细分析", "脚本调用关系", "配置优化建议",
+        "脚本目录索引", "关键发现", "附录",
+        # 带中文序号前缀的变体（LLM 有时会加序号）
+        "一、关键配置详细分析", "二、脚本调用关系",
+        "四、配置优化建议",
+    }
+    # 注意：不包含"三、架构特征分析"——架构特征分析属于深度分析内容，应保留
+
+    def _is_standard_script_section(self, title: str) -> bool:
+        """判断章节标题是否属于已知标准章节（由其他方法处理）。"""
+        if title in self._STANDARD_SCRIPT_SECTIONS:
+            return True
+        # 去掉中文序号前缀后再判断（如"一、关键配置详细分析"→"关键配置详细分析"）
+        stripped = re.sub(r'^[一二三四五六七八九十]+[、．.]\s*', '', title)
+        if stripped in self._STANDARD_SCRIPT_SECTIONS:
+            return True
+        # 部分匹配：标题包含已知关键词
+        for std in self._STANDARD_SCRIPT_SECTIONS:
+            if std in title:
+                return True
+        return False
+
+    def _merge_script_deep_analysis(self, script_responses: List[str]) -> str:
+        """合并 script batch 中非标准章节的深度分析内容。
+
+        各批次 LLM 可能输出"脚本分类与功能概述"、"架构特征分析"、
+        "Windows 平台脚本"、"制品管理工具脚本"等非标准 H2 章节。
+        这些章节在 _merge_key_config_from_scripts 等方法中被忽略，
+        导致约 87% 的 script batch 内容丢失。
+
+        本方法按批次顺序收集所有非标准 H2 章节，跨批次同名章节
+        合并为同一 H2 下按批次追加内容（不去重，保留各批次视角）。
+        """
+        if not script_responses:
+            return ""
+
+        # 收集每个批次的非标准章节：{section_title: [content_from_batch1, ...]}
+        section_map: Dict[str, List[str]] = {}
+        section_order: List[str] = []  # 保持首次出现顺序
+
+        for resp in script_responses:
+            if not resp:
+                continue
+            lines = resp.splitlines()
+            current_title: Optional[str] = None
+            current_lines: List[str] = []
+
+            def _flush(title: Optional[str], body_lines: List[str]) -> None:
+                if title is None:
+                    return
+                content = "\n".join(body_lines).strip()
+                if not content:
+                    return
+                if title not in section_map:
+                    section_map[title] = []
+                    section_order.append(title)
+                section_map[title].append(content)
+
+            for line in lines:
+                if line.startswith('## '):
+                    _flush(current_title, current_lines)
+                    current_title = line[3:].strip()
+                    current_lines = []
+                else:
+                    if current_title is not None:
+                        current_lines.append(line)
+            _flush(current_title, current_lines)
+
+        # 过滤掉标准章节，只保留非标准章节
+        parts: List[str] = []
+        for title in section_order:
+            if self._is_standard_script_section(title):
+                continue
+            batch_contents = section_map[title]
+            if not batch_contents:
+                continue
+            if len(batch_contents) == 1:
+                parts.append(f"## {title}\n\n{batch_contents[0]}")
+            else:
+                # 多个批次同名章节，合并为同一 H2 下按批次追加
+                combined = "\n\n".join(batch_contents)
+                parts.append(f"## {title}\n\n{combined}")
+
+        if not parts:
+            return ""
+        return "\n\n".join(parts)
+
     def _generate_scripts_section(self, ci_data_path: str, key_config_section: str = "") -> str:
         """生成脚本目录索引
-        
+
         Args:
             ci_data_path: ci_data.json 路径
             key_config_section: LLM 输出的"关键配置"小节
