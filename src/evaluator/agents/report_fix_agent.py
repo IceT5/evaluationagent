@@ -1,13 +1,6 @@
-"""报告修复 Agent - 分析问题并等待用户决策，然后执行修复
+"""报告修复 Agent - 自动执行幻觉修复
 
-拆分为两个 Agent：
-- ReportFixPlanAgent：纯读取 + 分类 + interrupt 等待用户决策
-- ReportFixApplyAgent：根据用户选择执行实际修复
-
-拆分原因：
-- LangGraph interrupt() 恢复时从节点开头重跑
-- 必须确保 interrupt 前无不可重放的副作用
-- Plan 节点只做纯读取/纯计算，Apply 节点执行修复
+仅保留 ReportFixApplyAgent，自动处理幻觉问题（删除虚构工作流/Job/触发器）。
 """
 from typing import Dict, Any, List
 from pathlib import Path
@@ -15,123 +8,6 @@ import json
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
 from evaluator.fix.coordinator import FixCoordinator
-from evaluator.fix.method import DataFixMethod, LLMFixMethod
-
-
-class ReportFixPlanAgent(BaseAgent):
-    """报告修复决策 Agent
-    
-    职责：分析问题 → 生成选项 → interrupt 等待用户决策
-    注意：此节点只做纯读取和纯计算，不做任何修复执行。
-    interrupt 前的所有操作必须幂等（resume 时节点会从头重跑）。
-    
-    输入：
-    - review_issues: 问题列表
-    - interactive_mode: 是否允许交互
-    
-    输出：
-    - user_fix_choice: 用户选择
-    - fix_result: 仅在无需人工决策时直接产出（如 no_issues / retry）
-    """
-    
-    @classmethod
-    def describe(cls) -> AgentMeta:
-        return AgentMeta(
-            name="ReportFixPlanAgent",
-            description="分析修复问题并等待用户决策",
-            category="analysis",
-            inputs=["review_issues", "interactive_mode"],
-            outputs=["user_fix_choice", "fix_result"],
-            dependencies=["ReviewerAgent"],
-        )
-    
-    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """分析问题并等待用户决策"""
-        issues = state.get("review_issues", [])
-        retry_count = state.get("review_retry_count", 0)
-        interactive = state.get("interactive_mode", True)
-        
-        # 无问题
-        if not issues:
-            print("  无问题需要修复")
-            return {"fix_result": {"status": "no_issues"}, "user_fix_choice": None}
-        
-        # 报告问题（md_issue / html_issue）→ 直接 retry，不经过 interrupt
-        report_issues = [i for i in issues if i.get("type") in ("md_issue", "html_issue")]
-        if report_issues:
-            print(f"  发现 {len(report_issues)} 个报告问题，需要重试整个分析流程")
-            for issue in report_issues:
-                print(f"    - [{issue.get('type')}] {issue.get('message')}")
-            return {
-                "fix_result": {"status": "retry"},
-                "review_retry_count": retry_count + 1,
-                "cicd_retry_mode": "retry",
-                "cicd_retry_issues": report_issues,
-                "user_fix_choice": "retry",
-            }
-        
-        # 纯分类（幂等）
-        data_completion = [i for i in issues if i.get("type") in DataFixMethod.SUPPORTED_TYPES]
-        content_supplement = [i for i in issues if i.get("type") in LLMFixMethod.SUPPORTED_TYPES]
-        
-        has_data = len(data_completion) > 0
-        has_content = len(content_supplement) > 0
-
-        # 无可修复的问题
-        if not has_data and not has_content:
-            return {"fix_result": {"status": "no_issues"}, "user_fix_choice": None}
-
-        # 非交互模式：使用默认选项，不触发 interrupt
-        if not interactive:
-            default = "fix_and_supplement" if (has_data and has_content) else \
-                      "data_only" if has_data else "supplement"
-            print(f"  非交互模式，使用默认选项: {default}")
-            return {"user_fix_choice": default}
-        
-        # 构建动态选项
-        options = self._build_options(has_data, has_content)
-        
-        print(f"\n{'='*50}")
-        print("  报告修复 - 等待用户决策")
-        print(f"{'='*50}")
-        print(f"  问题分类: 数据补全={len(data_completion)}, 内容补充={len(content_supplement)}")
-        
-        # interrupt：等待用户决策
-        from langgraph.types import interrupt
-        user_choice = interrupt({
-            "kind": "review_fix_decision",
-            "question": "Review 发现问题，请选择处理方式",
-            "options": options,
-            "default": options[0]["value"],
-            "data_completion_count": len(data_completion),
-            "content_supplement_count": len(content_supplement),
-            "retry_count": retry_count,
-        })
-        
-        choice = user_choice or options[0]["value"]
-        return {"user_fix_choice": choice}
-    
-    def _build_options(self, has_data: bool, has_content: bool) -> list:
-        """根据问题类型动态构建选项"""
-        if has_data and has_content:
-            return [
-                {"value": "fix_and_supplement", "label": "[1] 数据补全 + 内容补充（推荐）"},
-                {"value": "data_only",          "label": "[2] 仅数据补全 - 不调用 LLM"},
-                {"value": "retry",              "label": "[3] 完全重做 - 重新执行 CICD 分析"},
-                {"value": "skip",               "label": "[4] 跳过 - 不做任何修复，直接生成报告"},
-            ]
-        elif has_data:
-            return [
-                {"value": "data_only", "label": "[1] 应用数据补全（推荐）"},
-                {"value": "retry",     "label": "[2] 完全重做 - 重新执行 CICD 分析"},
-                {"value": "skip",      "label": "[3] 跳过 - 不做任何修复，直接生成报告"},
-            ]
-        else:  # only has_content
-            return [
-                {"value": "supplement", "label": "[1] 内容补充 - 调用 LLM 补充缺失内容（推荐）"},
-                {"value": "retry",      "label": "[2] 完全重做 - 重新执行 CICD 分析"},
-                {"value": "skip",       "label": "[3] 跳过 - 继续生成 HTML 报告"},
-            ]
 
 
 class ReportFixApplyAgent(BaseAgent):
@@ -275,7 +151,5 @@ class ReportFixApplyAgent(BaseAgent):
         return arch
 
 
-# 向后兼容别名：保持旧代码中 ReportFixAgent 的引用不立即断裂
-# 注意：ReportFixAgent 已拆分为 ReportFixPlanAgent + ReportFixApplyAgent
-# 此别名仅用于过渡期，新代码不应使用
+# 向后兼容别名
 ReportFixAgent = ReportFixApplyAgent

@@ -15,7 +15,7 @@ from evaluator.agents.loader_agent import LoaderAgent
 from evaluator.agents.cicd_agent import CICDAgent
 from evaluator.agents.reporter_agent import ReporterAgent
 from evaluator.agents.reviewer_agent import ReviewerAgent
-from evaluator.agents.report_fix_agent import ReportFixAgent, ReportFixPlanAgent, ReportFixApplyAgent
+from evaluator.agents.report_fix_agent import ReportFixAgent, ReportFixApplyAgent
 from evaluator.agents.compare_agent import CompareAgent
 from evaluator.agents.intent_parser_agent import IntentParserAgent, Intent, ParsedIntent
 from evaluator.agents.orchestrator_agent import OrchestratorAgent
@@ -58,7 +58,6 @@ __all__ = [
     "ReporterAgent",
     "ReviewerAgent",
     "ReportFixAgent",
-    "ReportFixPlanAgent",
     "ReportFixApplyAgent",
     "CompareAgent",
     "IntentParserAgent",
