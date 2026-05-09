@@ -944,13 +944,6 @@ class ReviewerAgent(BaseAgent):
                     "message": f"缺失章节: {section}",
                 })
 
-        if "<!-- ARCHITECTURE_JSON" not in report:
-            issues.append({
-                "severity": "incomplete",
-                "type": "md_structure_issue",
-                "message": "缺失 ARCHITECTURE_JSON",
-            })
-
         if section_assignment_result and section_assignment_result.get("workflow_assignments"):
             found_workflows = {
                 a.get("workflow_id")
