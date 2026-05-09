@@ -369,64 +369,55 @@ def route_after_validate(state: EvaluatorState) -> Literal["input", "orchestrato
 
 
 @traceable(name="route_after_reviewer", run_type="chain", tags=['router', 'reviewer'])
-def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_plan", "reporter", "orchestrator"]:
+def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "cicd", "orchestrator"]:
     """ReviewerAgent 后的路由
-    
-    Returns:
-        report_fix_plan: 发现问题，进入修复决策
-        reporter: 无问题，继续生成报告
-        orchestrator: 正常完成，返回编排器
+
+    按 policy decision 分流：
+    - fix: 进入 report_fix_apply
+    - retry: 重试 cicd
+    - pass: 继续 reporter
     """
-    review_result = state.get("review_result", {})
-    status = review_result.get("status", "unknown")
-    
-    if status == "passed":
-        return "orchestrator"
-    
-    if status == "issues_found":
-        return "report_fix_plan"
-    
+    review_result = state.get("review_result", {}) or {}
+    decision = review_result.get("decision", "pass")
+
+    if decision == "fix":
+        return "report_fix_apply"
+
+    if decision == "retry":
+        return "cicd"
+
+    if decision == "pass":
+        return "reporter"
+
     return "orchestrator"
 
 
 @traceable(name="route_after_report_fix", run_type="chain", tags=['router', 'fix'])
 def route_after_report_fix(state: EvaluatorState) -> Literal["reviewer", "reporter", "cicd", "orchestrator"]:
     """ReportFixAgent 后的路由
-    
-    Returns:
-        reviewer: 修复完成，重新验证
-        reporter: 跳过或达到重试上限
-        cicd: 用户选择重试
-        orchestrator: 正常完成，返回编排器
+
+    fix 仅处理幻觉删除：
+    - success: 回 reviewer 复检
+    - needs_retry / attempt_exhausted: 回 cicd
+    - 其他: 继续 reporter
     """
-    fix_result = state.get("fix_result", {})
-    review_retry_count = state.get("review_retry_count", 0)
-    max_retries = state.get("max_review_retries", 3)
-    
-    if review_retry_count >= max_retries:
-        print("  ⚠️ 验证重试次数已达上限，继续生成报告")
-        return "reporter"
-    
-    fix_status = fix_result.get("status", "")
-    
-    if fix_status == "fixed":
-        print("  🔄 自动修复完成，重新验证")
-        return "reviewer"
-    
-    if fix_status == "supplement":
-        print("  🔄 LLM 补充完成，重新验证")
-        return "reviewer"
-    
-    if fix_status == "retry":
-        print("  🔄 用户选择重试，重新执行 CICD")
+    fix_result = state.get("fix_result", {}) or {}
+    fix_attempt_count = state.get("fix_attempt_count", 0)
+
+    if fix_attempt_count >= 2:
+        print("  ⚠️ fix 尝试次数已达上限，重试 CICD")
         return "cicd"
-    
-    if fix_status == "skip":
+
+    if fix_result.get("needs_retry"):
+        return "cicd"
+
+    if fix_result.get("success"):
+        print("  🔄 幻觉修复完成，重新验证")
+        return "reviewer"
+
+    if fix_result.get("partial"):
         return "reporter"
-    
-    if fix_status == "no_issues":
-        return "orchestrator"
-    
+
     return "reporter"
 
 

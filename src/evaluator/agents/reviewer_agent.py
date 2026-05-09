@@ -137,7 +137,6 @@ class ReviewerAgent(BaseAgent):
             print("\n[1/6] 加载数据...")
             ci_data = self._load_ci_data(ci_data_path)
             report = self._load_report(report_path)
-            arch_data = self._load_architecture(arch_json_path)
             
             if not ci_data:
                 return {
@@ -166,37 +165,23 @@ class ReviewerAgent(BaseAgent):
             print(f"  (使用正则统计，不依赖 LLM)")
             
             print("\n[4/7] 双向验证...")
-            accuracy_issues = self._bidirectional_validate(ground_truth, claimed, report)
+            workflow_index_map = self._build_assignment_workflow_index_map(section_assignment_result or {})
+            accuracy_issues = self._bidirectional_validate(ground_truth, claimed, report, workflow_index_map)
             print(f"  发现 {len(accuracy_issues)} 个准确性问题")
-            
+
             print("\n[5/7] 完整性检查...")
             completeness_issues = self._validate_completeness(report, ground_truth, claimed, section_assignment_result)
             print(f"  发现 {len(completeness_issues)} 个完整性问题")
-            
-            print("\n[6/7] 验证最终报告...")
-            report_md = state.get("report_md") or str(Path(project_path) / "CI_ARCHITECTURE.md")
-            report_html = state.get("report_html") or str(Path(project_path) / "report.html")
-            
-            if Path(report_html).exists():
-                final_report_result = self.validate_final_reports(report_md, report_html, ci_data, section_assignment_result)
-                if not final_report_result["valid"]:
-                    print(f"  发现 {len(final_report_result['md_issues']) + len(final_report_result['html_issues'])} 个报告问题")
-                    for issue in final_report_result["md_issues"]:
-                        print(f"    [MD] {issue}")
-                        completeness_issues.append({"severity": "incomplete", "type": "md_issue", "message": issue})
-                    for issue in final_report_result["html_issues"]:
-                        print(f"    [HTML] {issue}")
-                        completeness_issues.append({"severity": "incomplete", "type": "html_issue", "message": issue})
-                else:
-                    print(f"  最终报告验证通过")
-            else:
-                print(f"  HTML 报告不存在，跳过验证")
-            
-            print("\n[7/7] 分类处理...")
-            all_issues = accuracy_issues + completeness_issues
-            
+
+            print("\n[6/7] 验证 Markdown 结构...")
+            markdown_issues = self._validate_markdown_structure(report, ground_truth, section_assignment_result)
+            print(f"  发现 {len(markdown_issues)} 个结构问题")
+
+            print("\n[7/7] 策略决策...")
+            all_issues = accuracy_issues + completeness_issues + markdown_issues
+
             result = self._classify_and_process(
-                all_issues, report, ci_data, state.get("review_retry_count", 0), state
+                all_issues, ground_truth, claimed, state.get("review_retry_count", 0), state
             )
             
             print(f"\n{'='*50}")
@@ -404,6 +389,14 @@ class ReviewerAgent(BaseAgent):
             if workflow_id:
                 workflow_map[workflow_id] = assignment.get("workflow_data", {}) or {}
         return workflow_map
+
+    def _build_assignment_workflow_index_map(self, section_assignment_result: Dict[str, Any]) -> Dict[str, int]:
+        workflow_index_map: Dict[str, int] = {}
+        for index, assignment in enumerate(section_assignment_result.get("workflow_assignments", []) or []):
+            workflow_id = assignment.get("workflow_id", "")
+            if workflow_id:
+                workflow_index_map[workflow_id] = index
+        return workflow_index_map
     
     def _extract_jobs_smart(
         self, 
@@ -643,10 +636,11 @@ class ReviewerAgent(BaseAgent):
         return found
     
     def _bidirectional_validate(
-        self, 
-        ground_truth: GroundTruth, 
+        self,
+        ground_truth: GroundTruth,
         claimed: ClaimedEntities,
-        report: str = ""
+        report: str = "",
+        workflow_index_map: Optional[Dict[str, int]] = None,
     ) -> List[dict]:
         """双向验证
         
@@ -654,6 +648,8 @@ class ReviewerAgent(BaseAgent):
         """
         issues = []
         
+        workflow_index_map = workflow_index_map or {}
+
         # === 正向验证：检查遗漏（真实存在但报告中未提及）===
         
         # 工作流遗漏
@@ -705,7 +701,14 @@ class ReviewerAgent(BaseAgent):
                 "type": "workflow_fake",
                 "entity": wf,
                 "message": f"工作流 '{wf}' 不存在于项目中（虚构）",
-                "anchor": {"type": "workflow_section", "workflow": wf},
+                "anchor": {
+                    "kind": "workflow_section",
+                    "workflow_id": wf,
+                    "target": wf,
+                    "section_hint": workflow_index_map.get(wf),
+                    "type": "workflow_section",
+                    "workflow": wf,
+                }
             })
         
         # Job 虚构（只检查有对应工作流的情况）
@@ -720,7 +723,15 @@ class ReviewerAgent(BaseAgent):
                         "workflow": wf,
                         "entity": job,
                         "message": f"工作流 '{wf}' 的 Job '{job}' 不存在（虚构）",
-                        "anchor": {"type": "job_row", "workflow": wf, "job": job},
+                        "anchor": {
+                            "kind": "job_row",
+                            "workflow_id": wf,
+                            "target": job,
+                            "section_hint": workflow_index_map.get(wf),
+                            "type": "job_row",
+                            "workflow": wf,
+                            "job": job,
+                        }
                     })
         
         # 触发条件虚构
@@ -735,7 +746,14 @@ class ReviewerAgent(BaseAgent):
                         "workflow": wf,
                         "entity": trigger,
                         "message": f"工作流 '{wf}' 不存在触发条件 '{trigger}'（虚构）",
-                        "anchor": {"type": "trigger_yaml", "workflow": wf},
+                        "anchor": {
+                            "kind": "trigger_entry",
+                            "workflow_id": wf,
+                            "target": trigger,
+                            "section_hint": workflow_index_map.get(wf),
+                            "type": "trigger_yaml",
+                            "workflow": wf,
+                        }
                     })
         
         return issues
@@ -780,41 +798,178 @@ class ReviewerAgent(BaseAgent):
         return issues
     
     def _classify_and_process(
-        self, 
-        all_issues: List[dict], 
-        report: str, 
-        ci_data: dict,
+        self,
+        all_issues: List[dict],
+        ground_truth: GroundTruth,
+        claimed: ClaimedEntities,
         retry_count: int,
         state: Optional[Dict[str, Any]] = None
     ) -> dict:
-        """分类问题并决定处理方式
-        
-        简化版：只负责发现问题，修复由 ReportFixAgent 处理
-        """
-        
+        """基于 policy 决策 pass/fix/retry"""
+        metrics = self._compute_review_metrics(all_issues, ground_truth, claimed)
+
         if not all_issues:
             print("  ✅ 所有验证通过")
             return {
-                "review_result": {"status": "passed"},
+                "review_result": {"status": "passed", "decision": "pass"},
                 "review_issues": [],
+                "review_metrics": metrics,
+                "prev_review_issue_signature": "",
                 "review_retry_count": retry_count,
             }
-        
-        minor_issues = [i for i in all_issues if i.get("severity") == "minor"]
+
         critical_issues = [i for i in all_issues if i.get("severity") == "critical"]
         incomplete_issues = [i for i in all_issues if i.get("severity") == "incomplete"]
-        
-        print(f"  问题分类: critical={len(critical_issues)}, incomplete={len(incomplete_issues)}, minor={len(minor_issues)}")
-        
+        structure_types = {"md_structure_issue", "report_missing"}
+        structure_issues = [i for i in all_issues if i.get("type") in structure_types]
+        hallucination_types = {"workflow_fake", "job_fake", "trigger_fabricated"}
+        hallucination_issues = [i for i in all_issues if i.get("type") in hallucination_types]
+
+        print(f"  问题分类: critical={len(critical_issues)}, incomplete={len(incomplete_issues)}, hallucination={len(hallucination_issues)}")
+        print(
+            "  指标: "
+            f"workflow_omission={metrics['workflow_omission_ratio']:.2%}, "
+            f"job_omission={metrics['job_omission_ratio']:.2%}, "
+            f"hallucination={metrics['hallucination_count']}"
+        )
+
         self._print_issues_detail(all_issues)
-        
-        print(f"\n  发现 {len(all_issues)} 个问题，需要修复")
+
+        max_retries = (state or {}).get("max_retries", 3)
+        cicd_retry_count = (state or {}).get("cicd_retry_count", 0)
+
+        if cicd_retry_count >= max_retries:
+            decision = "pass"
+            status = "passed"
+            retry_reason = "cicd retry 达到上限，强制收敛输出"
+        elif structure_issues:
+            decision = "retry"
+            status = "retry"
+            retry_reason = "报告结构不完整，需重试"
+        elif (
+            metrics["workflow_omission_ratio"] > 0.3
+            or metrics["job_omission_ratio"] > 0.3
+            or metrics["trigger_omission_ratio"] > 0.3
+        ):
+            decision = "retry"
+            status = "retry"
+            retry_reason = "遗漏比例超过 30% 阈值"
+        elif hallucination_issues:
+            decision = "fix"
+            status = "fixable"
+            retry_reason = None
+        else:
+            decision = "pass"
+            status = "passed"
+            retry_reason = None
+
+        signature = self._build_issue_signature(hallucination_issues)
+
         return {
-            "review_result": {"status": "issues_found", "issues_count": len(all_issues)},
+            "review_result": {
+                "status": status,
+                "decision": decision,
+                "issues_count": len(all_issues),
+                "retry_reason": retry_reason,
+            },
             "review_issues": all_issues,
+            "review_metrics": metrics,
+            "prev_review_issue_signature": signature,
             "review_retry_count": retry_count,
         }
-    
+
+    def _compute_review_metrics(self, all_issues: List[dict], ground_truth: GroundTruth, claimed: ClaimedEntities) -> Dict[str, Any]:
+        workflow_truth_count = len(ground_truth.workflows)
+        workflow_claimed_count = len(claimed.workflows)
+        workflow_omission_count = len(ground_truth.workflows - claimed.workflows)
+
+        job_truth_count = sum(len(jobs) for jobs in ground_truth.jobs.values())
+        job_claimed_count = sum(len(jobs) for jobs in claimed.jobs.values())
+        job_omission_count = sum(
+            len(ground_truth.jobs.get(wf, set()) - claimed.jobs.get(wf, set()))
+            for wf in ground_truth.jobs.keys()
+        )
+
+        trigger_truth_count = sum(len(triggers) for triggers in ground_truth.triggers.values())
+        trigger_omission_count = sum(
+            len(ground_truth.triggers.get(wf, set()) - claimed.triggers.get(wf, set()))
+            for wf in ground_truth.triggers.keys()
+        )
+
+        hallucination_types = {"workflow_fake", "job_fake", "trigger_fabricated"}
+        hallucination_count = sum(1 for issue in all_issues if issue.get("type") in hallucination_types)
+
+        return {
+            "workflow_truth_count": workflow_truth_count,
+            "workflow_claimed_count": workflow_claimed_count,
+            "workflow_omission_count": workflow_omission_count,
+            "workflow_omission_ratio": (workflow_omission_count / workflow_truth_count) if workflow_truth_count else 0.0,
+            "job_truth_count": job_truth_count,
+            "job_claimed_count": job_claimed_count,
+            "job_omission_count": job_omission_count,
+            "job_omission_ratio": (job_omission_count / job_truth_count) if job_truth_count else 0.0,
+            "trigger_truth_count": trigger_truth_count,
+            "trigger_omission_count": trigger_omission_count,
+            "trigger_omission_ratio": (trigger_omission_count / trigger_truth_count) if trigger_truth_count else 0.0,
+            "hallucination_count": hallucination_count,
+        }
+
+    def _build_issue_signature(self, issues: List[dict]) -> str:
+        if not issues:
+            return ""
+        tuples = sorted(
+            (
+                issue.get("type", ""),
+                issue.get("workflow", ""),
+                issue.get("entity", ""),
+            )
+            for issue in issues
+        )
+        return "|".join(f"{t[0]}::{t[1]}::{t[2]}" for t in tuples)
+
+    def _validate_markdown_structure(
+        self,
+        report: str,
+        ground_truth: GroundTruth,
+        section_assignment_result: Optional[Dict[str, Any]] = None,
+    ) -> List[dict]:
+        issues: List[dict] = []
+
+        required_sections = ["项目概述", "架构图", "关键发现和建议", "附录"]
+        for section in required_sections:
+            if not re.search(rf'^##\s+.*{re.escape(section)}', report, re.MULTILINE):
+                issues.append({
+                    "severity": "incomplete",
+                    "type": "md_structure_issue",
+                    "message": f"缺失章节: {section}",
+                })
+
+        if "<!-- ARCHITECTURE_JSON" not in report:
+            issues.append({
+                "severity": "incomplete",
+                "type": "md_structure_issue",
+                "message": "缺失 ARCHITECTURE_JSON",
+            })
+
+        if section_assignment_result and section_assignment_result.get("workflow_assignments"):
+            found_workflows = {
+                a.get("workflow_id")
+                for a in section_assignment_result.get("workflow_assignments", [])
+                if a.get("workflow_id")
+            }
+        else:
+            found_workflows = self._extract_workflow_names_by_regex(report)
+
+        missing_workflows = ground_truth.workflows - found_workflows
+        if missing_workflows:
+            issues.append({
+                "severity": "incomplete",
+                "type": "md_structure_issue",
+                "message": f"缺失工作流章节: {sorted(list(missing_workflows))[:5]}",
+            })
+
+        return issues
+
     def _print_issues_detail(self, issues: List[dict]) -> None:
         """详细输出问题列表，按严重级别分组"""
         if not issues:

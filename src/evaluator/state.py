@@ -123,9 +123,11 @@ class EvaluatorState(TypedDict, total=False):
     # ========== Review结果 ==========
     review_result: Optional[Dict]
     review_issues: List[Dict]
+    review_metrics: Optional[Dict[str, Any]]
+    prev_review_issue_signature: Optional[str]
     corrected_report: Optional[str]
     fix_result: Optional[Dict]
-    user_fix_choice: Optional[str]      # 用户修复选择：supplement/retry/skip/fix_and_supplement/data_only
+    fix_attempt_count: int
     interactive_mode: Optional[bool]    # 是否允许交互：Studio 默认 False，其它入口默认 True，可被环境变量覆盖
     
     # ========== 智能Agent输出 ==========

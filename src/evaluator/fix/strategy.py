@@ -1,152 +1,121 @@
 """修复策略 - 锚点定位、执行修复、多文件同步"""
 import re
-from typing import List, Tuple, Dict, Any
+from typing import List, Tuple, Dict, Any, Optional
 from .models import FixPosition, FixInstruction
 
 
 class AnchorResolver:
     """锚点解析器 - 将锚点转换为具体位置"""
-    
-    def resolve(self, anchor: Dict, content: str) -> FixPosition:
-        """解析锚点，返回位置"""
-        anchor_type = anchor.get("type", "")
-        
+
+    def resolve(self, anchor: Dict, content: str, section_assignment_result: Optional[Dict[str, Any]] = None) -> FixPosition:
+        """解析锚点，优先使用 section_assignment_result 单一路径"""
+        anchor_type = anchor.get("kind") or anchor.get("type", "")
+
         method_map = {
             "workflow_section": self._resolve_workflow_section,
-            "trigger_yaml": self._resolve_trigger_yaml,
-            "job_table": self._resolve_job_table,
             "job_row": self._resolve_job_row,
-            "stage_section": self._resolve_stage_section,
+            "trigger_entry": self._resolve_trigger_entry,
+            "trigger_yaml": self._resolve_trigger_entry,
         }
-        
+
         resolver = method_map.get(anchor_type)
-        if resolver:
-            return resolver(anchor, content)
-        
-        return FixPosition.not_found()
-    
-    def resolve_batch(self, anchors: List[Dict], content: str) -> List[Tuple[FixPosition, Dict]]:
-        """批量解析，按位置降序排列（从后向前）"""
-        positions = [(self.resolve(a, content), a) for a in anchors]
-        valid = [(p, a) for p, a in positions if p.is_valid]
-        valid.sort(key=lambda x: x[0].start, reverse=True)
-        return valid
-    
-    def _resolve_workflow_section(self, anchor: Dict, content: str) -> FixPosition:
-        """定位工作流章节"""
-        wf_name = anchor.get("workflow", "")
-        pattern = rf"#{3,4}\s+\d+\.\d+\s+{re.escape(wf_name)}"
-        match = re.search(pattern, content)
-
-        if match:
-            next_section = re.search(r'\n#{3,4}\s+\d+\.\d+', content[match.end():])
-            if next_section:
-                end = match.end() + next_section.start()
-            else:
-                end = len(content)
-            return FixPosition(start=match.start(), end=end, file="report")
-
-        return FixPosition.not_found()
-    
-    def _resolve_trigger_yaml(self, anchor: Dict, content: str) -> FixPosition:
-        """定位触发条件 YAML 块（用于插入）"""
-        wf_name = anchor.get("workflow", "")
-
-        wf_pattern = rf"#{3,4}\s+\d+\.\d+\s+{re.escape(wf_name)}"
-        wf_match = re.search(wf_pattern, content)
-        if not wf_match:
+        if not resolver:
             return FixPosition.not_found()
 
-        section_start = wf_match.start()
-        next_section = re.search(r'\n#{3,4}\s+\d+\.\d+', content[wf_match.end():])
-        section_end = wf_match.end() + next_section.start() if next_section else len(content)
-        section = content[section_start:section_end]
+        return resolver(anchor, content, section_assignment_result)
 
-        yaml_pattern = r'触发条件.*?```yaml(.*?)```'
+    def _resolve_assignment_section(
+        self,
+        anchor: Dict,
+        content: str,
+        section_assignment_result: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Tuple[int, int]]:
+        if not section_assignment_result:
+            return None
+
+        assignments = section_assignment_result.get("workflow_assignments", []) or []
+        workflow_id = anchor.get("workflow_id") or anchor.get("workflow")
+        section_hint = anchor.get("section_hint")
+
+        target_assignment = None
+        if isinstance(section_hint, int) and 0 <= section_hint < len(assignments):
+            candidate = assignments[section_hint]
+            if candidate.get("workflow_id") == workflow_id:
+                target_assignment = candidate
+
+        if target_assignment is None and workflow_id:
+            for assignment in assignments:
+                if assignment.get("workflow_id") == workflow_id:
+                    target_assignment = assignment
+                    break
+
+        if not target_assignment:
+            return None
+
+        detail_markdown = target_assignment.get("detail_markdown", "")
+        if not detail_markdown:
+            return None
+
+        start = content.find(detail_markdown)
+        if start < 0:
+            return None
+
+        return start, start + len(detail_markdown)
+
+    def _resolve_workflow_section(self, anchor: Dict, content: str, section_assignment_result: Optional[Dict[str, Any]] = None) -> FixPosition:
+        section_range = self._resolve_assignment_section(anchor, content, section_assignment_result)
+        if not section_range:
+            return FixPosition.not_found()
+        start, end = section_range
+        return FixPosition(start=start, end=end, file="report")
+
+    def _resolve_job_row(self, anchor: Dict, content: str, section_assignment_result: Optional[Dict[str, Any]] = None) -> FixPosition:
+        section_range = self._resolve_assignment_section(anchor, content, section_assignment_result)
+        if not section_range:
+            return FixPosition.not_found()
+
+        section_start, section_end = section_range
+        section = content[section_start:section_end]
+        job_name = anchor.get("target") or anchor.get("job") or anchor.get("entity", "")
+        if not job_name:
+            return FixPosition.not_found()
+
+        pattern = rf'^\|\s*\d+\s*\|\s*{re.escape(job_name)}\s*\|.*$'
+        match = re.search(pattern, section, re.MULTILINE)
+        if not match:
+            return FixPosition.not_found()
+
+        return FixPosition(
+            start=section_start + match.start(),
+            end=section_start + match.end(),
+            file="report",
+        )
+
+    def _resolve_trigger_entry(self, anchor: Dict, content: str, section_assignment_result: Optional[Dict[str, Any]] = None) -> FixPosition:
+        section_range = self._resolve_assignment_section(anchor, content, section_assignment_result)
+        if not section_range:
+            return FixPosition.not_found()
+
+        section_start, section_end = section_range
+        section = content[section_start:section_end]
+        trigger_name = anchor.get("target") or anchor.get("entity", "")
+        if not trigger_name:
+            return FixPosition.not_found()
+
+        yaml_pattern = r'```yaml\s*\n(.*?)```'
         yaml_match = re.search(yaml_pattern, section, re.DOTALL)
-
-        if yaml_match:
-            insert_pos = section_start + yaml_match.end() - 3
-            return FixPosition(start=insert_pos, end=insert_pos, file="report")
-
-        return FixPosition.not_found()
-    
-    def _resolve_job_table(self, anchor: Dict, content: str) -> FixPosition:
-        """定位 Job 表格（用于插入）"""
-        wf_name = anchor.get("workflow", "")
-
-        wf_pattern = rf"#{3,4}\s+\d+\.\d+\s+{re.escape(wf_name)}"
-        wf_match = re.search(wf_pattern, content)
-        if not wf_match:
+        if not yaml_match:
             return FixPosition.not_found()
 
-        section_start = wf_match.start()
-        next_section = re.search(r'\n#{3,4}\s+\d+\.\d+', content[wf_match.end():])
-        section_end = wf_match.end() + next_section.start() if next_section else len(content)
-        section = content[section_start:section_end]
-        
-        table_pattern = r'\|\s*序号\s*\|\s*Job名称\s*\|'
-        table_match = re.search(table_pattern, section)
-        
-        if table_match:
-            table_end = section.find('\n\n', table_match.end())
-            if table_end < 0:
-                table_end = len(section)
-            insert_pos = section_start + table_end
-            return FixPosition(start=insert_pos, end=insert_pos, file="report")
-        
-        return FixPosition.not_found()
-    
-    def _resolve_job_row(self, anchor: Dict, content: str) -> FixPosition:
-        """定位 Job 表格行（用于删除）"""
-        wf_name = anchor.get("workflow", "")
-        job_name = anchor.get("job", "")
-        
-        wf_pos = self._resolve_workflow_section({"type": "workflow_section", "workflow": wf_name}, content)
-        if not wf_pos.is_valid:
+        yaml_block = yaml_match.group(1)
+        trigger_pattern = rf'^\s*{re.escape(trigger_name)}\s*:.*(?:\n(?:\s{{2,}}.*))*'
+        trigger_match = re.search(trigger_pattern, yaml_block, re.MULTILINE)
+        if not trigger_match:
             return FixPosition.not_found()
-        
-        section = content[wf_pos.start:wf_pos.end]
-        
-        pattern = rf'\|\s*\d+\s*\|\s*{re.escape(job_name)}\s*\|'
-        match = re.search(pattern, section)
-        
-        if match:
-            line_start = section.rfind('\n', 0, match.start()) + 1
-            line_end = section.find('\n', match.end())
-            if line_end < 0:
-                line_end = len(section)
-            
-            return FixPosition(
-                start=wf_pos.start + line_start,
-                end=wf_pos.start + line_end,
-                file="report"
-            )
-        
-        return FixPosition.not_found()
-    
-    def _resolve_stage_section(self, anchor: Dict, content: str) -> FixPosition:
-        """定位阶段章节（用于插入工作流）"""
-        stage = anchor.get("stage", "")
-        
-        stage_pattern = rf"##\s+阶段.*?{re.escape(stage)}" if stage else r"##\s+阶段"
-        stage_match = re.search(stage_pattern, content)
-        
-        if stage_match:
-            next_stage = re.search(r'\n##\s+阶段', content[stage_match.end():])
-            if next_stage:
-                end = stage_match.end() + next_stage.start()
-            else:
-                next_section = re.search(r'\n##\s+', content[stage_match.end():])
-                end = stage_match.end() + next_section.start() if next_section else len(content)
-            return FixPosition(start=end, end=end, file="report")
-        
-        appendix = re.search(r'##\s+附录', content)
-        if appendix:
-            return FixPosition(start=appendix.start(), end=appendix.start(), file="report")
-        
-        return FixPosition(start=len(content), end=len(content), file="report")
 
+        trigger_start = section_start + yaml_match.start(1) + trigger_match.start()
+        trigger_end = section_start + yaml_match.start(1) + trigger_match.end()
+        return FixPosition(start=trigger_start, end=trigger_end, file="report")
 
 class FixExecutor:
     """修复执行器 - 执行修复操作"""
@@ -164,7 +133,12 @@ class FixExecutor:
             return content[:position.start] + instruction.content + content[position.end:]
         return content
     
-    def execute_batch(self, content: str, instructions: List[FixInstruction]) -> Tuple[str, List[FixInstruction]]:
+    def execute_batch(
+        self,
+        content: str,
+        instructions: List[FixInstruction],
+        section_assignment_result: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, List[FixInstruction]]:
         """批量执行修复（从后向前）"""
         if not instructions:
             return content, []
@@ -172,7 +146,7 @@ class FixExecutor:
         # 解析每条指令的锚点，保留原始索引
         indexed_positions = []
         for idx, inst in enumerate(instructions):
-            pos = self.anchor_resolver.resolve(inst.anchor, content)
+            pos = self.anchor_resolver.resolve(inst.anchor, content, section_assignment_result)
             if pos.is_valid:
                 indexed_positions.append((pos, idx))
 

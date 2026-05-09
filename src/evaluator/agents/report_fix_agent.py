@@ -136,123 +136,86 @@ class ReportFixPlanAgent(BaseAgent):
 
 class ReportFixApplyAgent(BaseAgent):
     """报告修复执行 Agent
-    
-    职责：根据用户选择执行实际修复
-    注意：所有修复操作都在此节点执行，不存在重入副作用问题。
-    
-    输入：
-    - user_fix_choice: 用户选择（来自 Plan 节点）
-    - review_issues: 问题列表
-    - report_md / corrected_report: 报告内容
-    - ci_data: 项目数据
-    - architecture_json: 架构 JSON
-    
-    输出：
-    - corrected_report: 修正后的报告
-    - architecture_json: 修正后的架构 JSON
-    - fix_result: 修复结果
-    - review_retry_count: 更新的重试次数
+
+    仅处理幻觉问题（删除虚构工作流/Job/触发器）。
     """
-    
+
+    HALLUCINATION_TYPES = {"workflow_fake", "job_fake", "trigger_fabricated"}
+
     @classmethod
     def describe(cls) -> AgentMeta:
         return AgentMeta(
             name="ReportFixApplyAgent",
-            description="根据用户决策执行修复",
+            description="自动执行幻觉修复",
             category="analysis",
-            inputs=["user_fix_choice", "review_issues", "report_md", "ci_data", "architecture_json"],
-            outputs=["corrected_report", "architecture_json", "fix_result", "review_retry_count"],
-            dependencies=["ReportFixPlanAgent"],
+            inputs=["review_issues", "report_md", "ci_data", "architecture_json", "fix_attempt_count"],
+            outputs=["corrected_report", "architecture_json", "fix_result", "fix_attempt_count"],
+            dependencies=["ReviewerAgent"],
         )
-    
+
     def __init__(self, llm=None):
         super().__init__()
         self.llm = llm
-    
+
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """根据用户选择执行修复"""
-        choice = state.get("user_fix_choice", "skip")
         issues = state.get("review_issues", [])
         report = self._read_report(state)
         ci_data = state.get("ci_data", {})
         assembled_data = state.get("cicd_assembled_data") or {}
         arch = state.get("architecture_json") or assembled_data.get("artifacts", {}).get("architecture_json", {})
         summary = state.get("analysis_summary", {})
-        retry_count = state.get("review_retry_count", 0)
         storage_dir = state.get("storage_dir", "")
-        
-        data_completion = [i for i in issues if i.get("type") in DataFixMethod.SUPPORTED_TYPES]
-        content_supplement = [i for i in issues if i.get("type") in LLMFixMethod.SUPPORTED_TYPES]
-        
+
+        fix_attempt_count = state.get("fix_attempt_count", 0) + 1
+        if fix_attempt_count >= 2:
+            return {
+                "fix_attempt_count": fix_attempt_count,
+                "fix_result": {
+                    "success": False,
+                    "partial": False,
+                    "needs_retry": True,
+                    "message": "fix 尝试达到上限，转 CICD 重试",
+                },
+            }
+
+        hallucination_issues = [i for i in issues if i.get("type") in self.HALLUCINATION_TYPES]
+        if not hallucination_issues:
+            return {
+                "fix_attempt_count": fix_attempt_count,
+                "fix_result": {
+                    "success": False,
+                    "partial": False,
+                    "needs_retry": False,
+                    "message": "无可修复幻觉问题",
+                },
+            }
+
         coordinator = FixCoordinator(ci_data, self.llm)
-        
+
         print(f"\n{'='*50}")
-        print(f"  报告修复 - 执行: {choice}")
+        print(f"  报告修复 - 自动执行（幻觉） attempt={fix_attempt_count}")
         print(f"{'='*50}")
-        
-        # === 根据用户选择执行 ===
-        
-        if choice == "fix_and_supplement":
-            # 数据补全 + 内容补充
-            report, arch, summary = self._apply_data_completion(
-                coordinator, report, data_completion, arch, summary)
-            report, arch, summary, fix_log = self._apply_content_supplement(
-                coordinator, report, content_supplement, arch, summary)
-            self._save_files(storage_dir, report, arch, summary)
-            return {
-                "corrected_report": report,
-                "architecture_json": arch,
-                "analysis_summary": summary,
-                "fix_result": {"status": "supplement", "fix_log": fix_log},
-                "review_retry_count": retry_count + 1,
-                "section_assignment_result": None,
-            }
-        
-        elif choice == "supplement":
-            # 仅内容补充（无数据补全问题）
-            report, arch, summary, fix_log = self._apply_content_supplement(
-                coordinator, report, content_supplement, arch, summary)
-            self._save_files(storage_dir, report, arch, summary)
-            return {
-                "corrected_report": report,
-                "architecture_json": arch,
-                "analysis_summary": summary,
-                "fix_result": {"status": "supplement", "fix_log": fix_log},
-                "review_retry_count": retry_count + 1,
-            }
-        
-        elif choice == "data_only":
-            # 仅数据补全
-            report, arch, summary = self._apply_data_completion(
-                coordinator, report, data_completion, arch, summary)
-            self._save_files(storage_dir, report, arch, summary)
-            return {
-                "corrected_report": report,
-                "architecture_json": arch,
-                "analysis_summary": summary,
-                "fix_result": {"status": "fixed", "count": len(data_completion)},
-                "review_retry_count": retry_count + 1,
-                "section_assignment_result": None,
-            }
-        
-        elif choice == "retry":
-            # 完全重做
-            return {
-                "fix_result": {"status": "retry"},
-                "review_retry_count": retry_count + 1,
-                "cicd_retry_mode": "retry",
-                "cicd_retry_issues": content_supplement,
-            }
-        
-        elif choice == "skip":
-            # 跳过
-            return {"fix_result": {"status": "skip"}}
-        
-        # fallback
-        return {"fix_result": {"status": "skip"}}
-    
+
+        section_assignment_result = state.get("section_assignment_result") or {}
+
+        result = coordinator.fix(report, hallucination_issues, arch, summary, section_assignment_result)
+        self._save_files(storage_dir, result.report, result.architecture, result.summary)
+
+        return {
+            "corrected_report": result.report,
+            "architecture_json": result.architecture,
+            "analysis_summary": result.summary,
+            "fix_attempt_count": fix_attempt_count,
+            "fix_result": {
+                "success": result.success,
+                "partial": len(result.fix_log) > 0 and not result.success,
+                "needs_retry": not result.success and len(result.fix_log) == 0,
+                "fix_log": result.fix_log,
+                "message": result.message,
+            },
+        }
+
     def _read_report(self, state: Dict[str, Any]) -> str:
-        """读取报告内容"""
         report = state.get("corrected_report")
         if not report:
             report_path = state.get("report_md", "")
@@ -261,89 +224,53 @@ class ReportFixApplyAgent(BaseAgent):
             else:
                 report = ""
         return report or ""
-    
-    def _apply_data_completion(self, coordinator, report: str, issues: list,
-                               arch: dict, summary: dict) -> tuple:
-        """执行数据补全"""
-        if not issues:
-            return report, arch, summary
-        print(f"\n  [数据补全] 执行 {len(issues)} 个补全...")
-        result = coordinator.fix(report, issues, arch, summary)
-        if result.success:
-            for log in result.fix_log:
-                print(f"    ✓ {log['type']}: {log['action']}")
-            return result.report, result.architecture, result.summary
-        return report, arch, summary
-    
-    def _apply_content_supplement(self, coordinator, report: str, issues: list,
-                                  arch: dict, summary: dict) -> tuple:
-        """执行内容补充"""
-        if not issues:
-            return report, arch, summary, []
-        print(f"\n  [内容补充] 执行 {len(issues)} 个补充...")
-        result = coordinator.fix(report, issues, arch, summary)
-        if result.success:
-            for log in result.fix_log:
-                print(f"    ✓ {log['type']}: {log['action']}")
-            return result.report, result.architecture, result.summary, result.fix_log
-        return report, arch, summary, []
-    
+
     def _save_files(self, storage_dir: str, report: str, arch: Dict, summary: Dict):
-        """保存修正后的文件"""
         if not storage_dir:
             return
-        
+
         storage_path = Path(storage_dir)
-        
+
         try:
             if report:
-                is_path_like = (
-                    '\n' not in report and 
-                    ('\\' in report or '/' in report) and
-                    len(report) < 500
-                )
-                if is_path_like:
-                    print(f"  [WARN] report 内容异常（疑似文件路径），跳过保存: {report[:100]}")
-                else:
-                    report_path = storage_path / "CI_ARCHITECTURE.md"
-                    report_path.write_text(report, encoding="utf-8")
-            
+                report_path = storage_path / "CI_ARCHITECTURE.md"
+                report_path.write_text(report, encoding="utf-8")
+
             if arch:
                 arch = self._clean_invalid_connections(arch)
                 arch_path = storage_path / "architecture.json"
                 with open(arch_path, "w", encoding="utf-8") as f:
                     json.dump(arch, f, ensure_ascii=False, indent=2)
-            
+
             if summary:
                 summary_path = storage_path / "analysis_summary.json"
                 with open(summary_path, "w", encoding="utf-8") as f:
                     json.dump(summary, f, ensure_ascii=False, indent=2)
-        
+
         except Exception as e:
             print(f"  [WARN] 保存文件失败: {e}")
-    
+
     def _clean_invalid_connections(self, arch: Dict) -> Dict:
-        """清理无效连接（指向不存在节点的连接）"""
         if not arch:
             return arch
-        
+
         all_node_ids = set()
         for layer in arch.get("layers", []):
-            for node in arch.get("nodes", []):
+            for node in layer.get("nodes", []):
                 node_id = node.get("id")
                 if node_id:
                     all_node_ids.add(node_id)
-        
+
         original_connections = arch.get("connections", [])
         valid_connections = [
             c for c in original_connections
             if c.get("source") in all_node_ids and c.get("target") in all_node_ids
         ]
-        
+
         removed_count = len(original_connections) - len(valid_connections)
         if removed_count > 0:
             print(f"  清理了 {removed_count} 个无效连接")
-        
+
         arch["connections"] = valid_connections
         return arch
 

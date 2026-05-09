@@ -1,5 +1,5 @@
 """修复协调器 - 组合策略和途径"""
-from typing import List, Dict, Tuple, Any
+from typing import List, Dict, Tuple, Any, Optional
 from .models import FixInstruction, FixResult
 from .strategy import FixExecutor, MultiFileSync
 from .method import DataFixMethod, LLMFixMethod
@@ -17,8 +17,8 @@ class FixCoordinator:
         self.executor = FixExecutor()
         self.file_sync = MultiFileSync()
     
-    def fix(self, report: str, issues: List[Dict], 
-            arch: Dict, summary: Dict) -> FixResult:
+    def fix(self, report: str, issues: List[Dict],
+            arch: Dict, summary: Dict, section_assignment_result: Optional[Dict[str, Any]] = None) -> FixResult:
         """执行修复流程"""
         
         fix_log = []
@@ -29,13 +29,13 @@ class FixCoordinator:
             
             if data_issues:
                 report, arch, summary, log = self._fix_with_method(
-                    report, data_issues, self.data_method, arch, summary
+                    report, data_issues, self.data_method, arch, summary, section_assignment_result
                 )
                 fix_log.extend(log)
             
             if llm_issues:
                 report, arch, summary, log = self._fix_with_method(
-                    report, llm_issues, self.llm_method, arch, summary
+                    report, llm_issues, self.llm_method, arch, summary, section_assignment_result
                 )
                 fix_log.extend(log)
             
@@ -57,8 +57,9 @@ class FixCoordinator:
                 message=f"修复失败: {e}。建议重新执行 CICD 分析。",
             )
     
-    def _fix_with_method(self, report: str, issues: List[Dict], 
-                         method, arch: Dict, summary: Dict) -> Tuple[str, Dict, Dict, List]:
+    def _fix_with_method(self, report: str, issues: List[Dict],
+                         method, arch: Dict, summary: Dict,
+                         section_assignment_result: Optional[Dict[str, Any]] = None) -> Tuple[str, Dict, Dict, List]:
         """使用指定途径执行修复"""
         
         fix_log = []
@@ -77,7 +78,7 @@ class FixCoordinator:
                 sync_data=self._get_sync_data(issue),
             ))
         
-        report, executed = self.executor.execute_batch(report, instructions)
+        report, executed = self.executor.execute_batch(report, instructions, section_assignment_result)
         
         for inst in executed:
             arch, summary = self.file_sync.sync(inst.type, inst.sync_data, arch, summary)

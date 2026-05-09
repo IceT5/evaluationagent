@@ -67,15 +67,6 @@ def _ensure_interactive_mode(state: EvaluatorState, studio_mode: bool = False) -
     }
 
 
-def _route_after_report_fix_plan(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "orchestrator"]:
-    fix_result = state.get("fix_result", {}) or {}
-    if fix_result.get("status") in {"no_issues", "retry"}:
-        return "orchestrator"
-    if state.get("user_fix_choice"):
-        return "report_fix_apply"
-    return "reporter"
-
-
 def validate_agent_dependencies(agents: Dict[str, Any]) -> List[str]:
     """验证 Agent 依赖关系
     
@@ -139,7 +130,6 @@ def create_main_graph(
         LoaderAgent,
         CICDAgent,
         ReviewerAgent,
-        ReportFixPlanAgent,
         ReportFixApplyAgent,
         ReporterAgent,
         CompareAgent,
@@ -177,7 +167,6 @@ def create_main_graph(
         "loader": LoaderAgent(storage_manager=storage),
         "cicd": CICDAgent(llm=llm),
         "reviewer": ReviewerAgent(llm=llm),
-        "report_fix_plan": ReportFixPlanAgent(),
         "report_fix_apply": ReportFixApplyAgent(llm=llm),
         "reporter": ReporterAgent(storage_manager=storage),
         "compare": CompareAgent(llm=llm, storage_manager=storage),
@@ -217,7 +206,6 @@ def create_main_graph(
     else:
         workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
     workflow.add_node("reviewer", _create_node(agents["reviewer"], studio_mode=studio_mode))
-    workflow.add_node("report_fix_plan", _create_node(agents["report_fix_plan"], studio_mode=studio_mode))
     workflow.add_node("report_fix_apply", _create_node(agents["report_fix_apply"], studio_mode=studio_mode))
     workflow.add_node("reporter", _create_reporter_node(agents["reporter"], studio_mode=studio_mode))
     workflow.add_node("compare", _create_node(agents["compare"], studio_mode=studio_mode))
@@ -237,7 +225,7 @@ def create_main_graph(
     workflow.set_entry_point("intent_parser")
     workflow.add_edge("intent_parser", "orchestrator")
     
-    all_steps = {"input", "loader", "cicd", "reviewer", "report_fix_plan", "report_fix_apply", "reporter", "compare",
+    all_steps = {"input", "loader", "cicd", "reviewer", "report_fix_apply", "reporter", "compare",
                  "error_handler", "list_handler", "info_handler", "delete_handler", 
                  "help_handler", "insights_handler", "recommend_handler", "similar_handler",
                  "analyzers_handler", "version_handler", "clear_handler", "quit_handler",
@@ -272,13 +260,7 @@ def create_main_graph(
     workflow.add_conditional_edges(
         "reviewer",
         route_after_reviewer,
-        {"report_fix_plan": "report_fix_plan", "reporter": "reporter", "orchestrator": "orchestrator"}
-    )
-    
-    workflow.add_conditional_edges(
-        "report_fix_plan",
-        _route_after_report_fix_plan,
-        {"report_fix_apply": "report_fix_apply", "reporter": "reporter", "orchestrator": "orchestrator"}
+        {"report_fix_apply": "report_fix_apply", "reporter": "reporter", "cicd": "cicd", "orchestrator": "orchestrator"}
     )
     
     workflow.add_conditional_edges(
