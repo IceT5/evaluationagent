@@ -479,7 +479,7 @@ def _cicd_finalize(state: EvaluatorState) -> EvaluatorState:
     
     retry_result = state.get("cicd_retry_result") or {}
     if retry_result.get("requested"):
-        if retry_result.get("retry_mode") in {"reassemble", "revalidate_only", "rerun_batch"}:
+        if retry_result.get("retry_mode") in {"reassemble", "revalidate_only", "rerun_batch", "rerun_multi_round"}:
             return {
                 **state,
                 "current_step": "cicd",

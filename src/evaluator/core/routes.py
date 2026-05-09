@@ -77,7 +77,7 @@ def route_after_cicd(state: EvaluatorState) -> Literal["reviewer", "error_handle
     if cicd_retry_result.get("requested"):
         if cicd_retry_result.get("exhausted"):
             return "error_handler"
-        if cicd_retry_result.get("retry_mode") in {"reassemble", "revalidate_only", "rerun_batch"}:
+        if cicd_retry_result.get("retry_mode") in {"reassemble", "revalidate_only", "rerun_batch", "rerun_multi_round"}:
             return "orchestrator"
         return "cicd"
     

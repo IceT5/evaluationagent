@@ -133,6 +133,7 @@ class QualityCheckAgent(BaseAgent):
                 "failure_scope": "final_validation" if not validation.get("is_complete", False) else "",
                 "issues": self._build_validation_issues(validation),
             },
+            "cicd_retry_result": {} if validation.get("is_complete") else state.get("cicd_retry_result", {}),
             "cicd_failure_data": {} if validation.get("is_complete") else {
                 "failure_type": "final_validation_failure",
                 "failure_scope": "final_validation",

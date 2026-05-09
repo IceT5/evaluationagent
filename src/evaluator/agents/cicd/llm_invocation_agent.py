@@ -39,36 +39,6 @@ def _get_llm_timeout() -> int:
     return config.llm_call_timeout if config and HAS_CONFIG else 600
 
 
-def validate_round_response(round_num: int, response: str) -> dict:
-    """验证单轮响应
-    
-    复用 ReviewerAgent.validate_llm_response 的部分逻辑
-    """
-    result = {"valid": True, "warnings": []}
-    
-    if not response or len(response.strip()) < 20:
-        result["valid"] = False
-        result["warnings"].append(f"Round {round_num}: 响应过短 ({len(response) if response else 0} 字符)")
-        return result
-    
-    expected_markers = {
-        0: ["项目概述", "##"],
-        1: ["阶段划分", "##"],
-        2: ["ARCHITECTURE_JSON", "<!--"],
-        3: ["架构图", "┌", "│"],
-        4: ["附录", "├", "│"],
-        5: ["scores", "{"],
-    }
-    
-    markers = expected_markers.get(round_num, [])
-    found = [m for m in markers if m in response]
-    
-    if markers and len(found) < len(markers) // 2:
-        result["warnings"].append(f"Round {round_num}: 缺少预期标记 {set(markers) - set(found)}")
-    
-    return result
-
-
 def parse_multi_round_responses(responses: List[str]) -> dict:
     """从多轮响应中直接提取结构化数据
     
@@ -111,15 +81,9 @@ def parse_multi_round_responses(responses: List[str]) -> dict:
     for i, resp in enumerate(responses):
         resp = resp.strip()
         round_num = i
-        
-        validation = validate_round_response(round_num, resp)
-        if validation["warnings"]:
-            result["parse_warnings"].extend(validation["warnings"])
-            for w in validation["warnings"]:
-                print(f"  [WARN] {w}")
-        
+
         print(f"  [Parse] Round {i}: {len(resp)} 字符")
-        
+
         if round_num == 0:
             # Round 0: 项目概述
             result["overview"] = resp
@@ -1386,10 +1350,6 @@ class LLMInvocationAgent(BaseAgent):
                                 print(f"  [TwoStage-{index}/{total}]     Target paths: {len(target_paths)} items")
 
                             augment_prompt = self._build_augment_prompt(static_response, tool_instructions, entity)
-                            print(f"  [Debug] Augment prompt 长度: {len(augment_prompt)} 字符")
-                            print(f"  [Debug] Augment prompt 完整内容:\n{augment_prompt}")
-                            print(f"  [Debug] 可用工具数量: {len(tools)}")
-                            print(f"  [Debug] 工具列表: {[t.name for t in tools]}")
 
                             entity_response, entity_calls = self.llm.chat_with_tools_limited(
                                 initial_prompt=augment_prompt,
@@ -1397,12 +1357,6 @@ class LLMInvocationAgent(BaseAgent):
                                 max_iterations=max_iterations,
                                 timeout=timeout,
                             )
-
-                            print(f"  [Debug] Entity response 长度: {len(entity_response)} 字符")
-                            print(f"  [Debug] Entity response 完整内容: {entity_response if entity_response else 'EMPTY'}")
-                            print(f"  [Debug] Entity calls 数量: {len(entity_calls)}")
-                            if entity_calls:
-                                print(f"  [Debug] Entity calls 完整内容: {entity_calls}")
 
                             called_tools = {c.get("tool") for c in entity_calls}
                             missing_tools = [t for t in entity.get("required_tools", []) if t not in called_tools]

@@ -27,6 +27,7 @@ from .data_extraction_agent import DataExtractionAgent
 from .analysis_planning_agent import AnalysisPlanningAgent
 from .llm_invocation_agent import LLMInvocationAgent
 from .result_merging_agent import ResultMergingAgent
+from .multi_round_check_agent import MultiRoundCheckAgent
 from .quality_check_agent import QualityCheckAgent
 from .retry_handling_agent import RetryHandlingAgent
 from .stage_organization_agent import StageOrganizationAgent
@@ -107,6 +108,7 @@ class CICDOrchestrator(BaseAgent):
         self.invocation = LLMInvocationAgent(self.llm)
         self.batch_input_build = BatchInputBuildAgent()
         self.merging = ResultMergingAgent()
+        self.multi_round_check = MultiRoundCheckAgent()
         self.quality_check = QualityCheckAgent(self.llm)
         self.retry_handling = RetryHandlingAgent(self.llm)
         self.stage_organization = StageOrganizationAgent()
@@ -123,6 +125,7 @@ class CICDOrchestrator(BaseAgent):
         workflow.add_node("extract", self._wrap(self.data_extraction))
         workflow.add_node("plan", self._wrap(self.planning))
         workflow.add_node("invoke", self._wrap(self.invocation))
+        workflow.add_node("check_multi_round", self._wrap(self.multi_round_check))
         workflow.add_node("build_batch_input", self._wrap(self.batch_input_build))
         workflow.add_node("merge", self._wrap(self.merging))
         workflow.add_node("check", self._wrap(self.quality_check))
@@ -131,22 +134,31 @@ class CICDOrchestrator(BaseAgent):
         workflow.add_node("report", self._wrap(self.report_generation))
         workflow.add_node("summary", self._wrap(self.summary_generation))
         workflow.add_node("fail_finalize", self._fail_finalize)
-        
+
         workflow.set_entry_point("extract")
-        
+
         workflow.add_conditional_edges(
             "extract",
             self._route_after_extract,
             {"skip": END, "continue": "plan"}
         )
-        
+
         workflow.add_conditional_edges(
             "plan",
             self._route_after_plan,
             {"skip": END, "continue": "invoke"}
         )
-        
-        workflow.add_edge("invoke", "build_batch_input")
+
+        workflow.add_edge("invoke", "check_multi_round")
+
+        workflow.add_conditional_edges(
+            "check_multi_round",
+            self._route_after_multi_round_check,
+            {
+                "retry": "retry",
+                "continue": "build_batch_input",
+            }
+        )
 
         workflow.add_conditional_edges(
             "build_batch_input",
@@ -217,6 +229,13 @@ class CICDOrchestrator(BaseAgent):
             return "retry"
 
         return "organize"
+
+    def _route_after_multi_round_check(self, state: Dict[str, Any]) -> Literal["retry", "continue"]:
+        """多轮对话校验后的路由：失败回 retry，通过则继续 build_batch_input"""
+        check_result = state.get("multi_round_check_result", {})
+        if check_result.get("status") == "failed":
+            return "retry"
+        return "continue"
 
     def _route_after_batch_input(self, state: Dict[str, Any]) -> Literal["retry", "merge"]:
         batch_input_context = state.get("batch_input_context", {})

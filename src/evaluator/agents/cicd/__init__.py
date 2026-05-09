@@ -4,6 +4,7 @@ from evaluator.agents.cicd.data_extraction_agent import DataExtractionAgent
 from evaluator.agents.cicd.analysis_planning_agent import AnalysisPlanningAgent
 from evaluator.agents.cicd.llm_invocation_agent import LLMInvocationAgent
 from evaluator.agents.cicd.result_merging_agent import ResultMergingAgent
+from evaluator.agents.cicd.multi_round_check_agent import MultiRoundCheckAgent
 from evaluator.agents.cicd.quality_check_agent import QualityCheckAgent
 from evaluator.agents.cicd.retry_handling_agent import RetryHandlingAgent
 from evaluator.agents.cicd.stage_organization_agent import StageOrganizationAgent
@@ -18,6 +19,7 @@ __all__ = [
     "AnalysisPlanningAgent",
     "LLMInvocationAgent",
     "ResultMergingAgent",
+    "MultiRoundCheckAgent",
     "QualityCheckAgent",
     "RetryHandlingAgent",
     "StageOrganizationAgent",

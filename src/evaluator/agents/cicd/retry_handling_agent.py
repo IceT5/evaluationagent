@@ -134,7 +134,7 @@ class RetryHandlingAgent(BaseAgent):
             if failure_scope == "final_validation":
                 retry_entry_stage = "assembly"
                 retry_mode = "reassemble"
-            elif failure_scope == "multi_round_summary":
+            elif failure_scope in ("multi_round_summary", "multi_round"):
                 retry_entry_stage = "multi_round"
                 retry_mode = "rerun_multi_round"
             else:

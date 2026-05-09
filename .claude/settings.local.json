@@ -19,7 +19,11 @@
       "WebFetch(domain:docs.cursor.com)",
       "WebFetch(domain:aider.chat)",
       "WebFetch(domain:cli.devin.ai)",
-      "Bash(netstat -ano)"
+      "Bash(netstat -ano)",
+      "Bash(git fetch *)",
+      "Bash(awk '/^### /{print NR\": \"$0}' \"F:/eval-agent/data/projects/cccl/v44_20260506_154252/llm_response.md\")",
+      "Bash(python *)",
+      "Bash(grep -E '\\\\.\\(py|js|ts\\)$')"
     ]
   }
 }

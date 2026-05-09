@@ -327,14 +327,6 @@ class LLMClient:
                 # 调用 LLM
                 response = self._invoke_with_timeout_tools(client_with_tools, messages, timeout)
 
-                # 调试日志
-                print(f"  [Debug LLM Response] type: {type(response)}")
-                print(f"  [Debug LLM Response] content type: {type(response.content)}")
-                print(f"  [Debug LLM Response] content: {response.content}")
-                print(f"  [Debug LLM Response] has tool_calls: {hasattr(response, 'tool_calls')}")
-                if hasattr(response, 'tool_calls'):
-                    print(f"  [Debug LLM Response] tool_calls: {response.tool_calls}")
-
                 # 处理响应内容
                 response_content = response.content
                 if response_content is None:
