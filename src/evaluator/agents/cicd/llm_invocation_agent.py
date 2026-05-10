@@ -1202,11 +1202,19 @@ class LLMInvocationAgent(BaseAgent):
             if pf.endswith('.txt') and not pf.endswith('README.txt') and 'main' not in pf:
                 try:
                     with open(pf, 'r', encoding='utf-8') as f:
-                        prompts.append({
-                            'path': pf,
-                            'content': f.read(),
-                            'meta': batch_meta_map.get(pf, {}),
-                        })
+                        content = f.read()
+                    meta = batch_meta_map.get(pf, {})
+                    # Script batch 专用开关：若未启用，清空 phase_b_entities 使 Phase B 不触发
+                    if _is_script_batch(pf, meta):
+                        script_tool_use = HAS_CONFIG and config and config.batch_tool_use_script_enabled
+                        if not script_tool_use:
+                            meta = {**meta, "phase_b_entities": []}
+                            print(f"  [Hybrid] Script batch tool use 已禁用: {Path(pf).name}")
+                    prompts.append({
+                        'path': pf,
+                        'content': content,
+                        'meta': meta,
+                    })
                 except Exception as e:
                     print(f"  [Hybrid] 警告：无法读取文件 {pf}: {str(e)}")
 

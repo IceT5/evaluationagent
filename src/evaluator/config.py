@@ -104,6 +104,8 @@ class Config:
     batch_tool_use_max_iterations: int = 15
     # Tool Use 超时时间（秒）
     batch_tool_use_timeout: int = 300  # 5 分钟
+    # Script batch 专用 Tool Use 开关（默认关闭，补证由 workflow batch 承担）
+    batch_tool_use_script_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -170,6 +172,7 @@ class Config:
             batch_tool_use_enabled=parse_bool_env(os.getenv("EVAL_BATCH_TOOL_USE_ENABLED", "true")),
             batch_tool_use_max_iterations=get_int("EVAL_BATCH_TOOL_USE_MAX_ITERATIONS", 15),
             batch_tool_use_timeout=get_int("EVAL_BATCH_TOOL_USE_TIMEOUT", 300),
+            batch_tool_use_script_enabled=parse_bool_env(os.getenv("EVAL_BATCH_TOOL_USE_SCRIPT_ENABLED", "false")),
         )
 
 

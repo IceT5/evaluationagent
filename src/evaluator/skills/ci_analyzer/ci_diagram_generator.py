@@ -2232,12 +2232,14 @@ def _build_workflow_phase_b_entity(
     """为单个 workflow 构建 entity 级 Phase B 元数据。
 
     触发条件（证据缺口驱动，非字符数驱动）：
-    1. truncated_script_preview   — 关联脚本被物理截断（> 10KB 可执行脚本）
+    1. truncated_script_preview   — 关联脚本内容超出 prompt 预览阈值（> 500 字符）
     2. external_ci_summary_only   — workflow 调用了外部 CI 系统
     3. workflow_call_chain        — job 通过 uses: 调用 reusable workflow（被调用方行为不在本 prompt）
     4. composite_action_opaque    — 调用了本仓库 composite action 但 action 行为不透明
     5. complex_matrix_or_condition — job 有 matrix 策略或非平凡 if 条件
     6. multi_job_implicit_dependency — job 间有 needs + outputs 隐式数据流
+    7. deep_call_chain            — 关联脚本在 script_call_graph 中下游深度 ≥ 2
+    8. shared_by_multiple_workflows — 关联脚本被 ≥ 2 个不同 workflow 调用
     """
     reasons = []
     required_tools = []
@@ -2254,7 +2256,7 @@ def _build_workflow_phase_b_entity(
         script_type = script.get("type", "")
         content = script.get("content", "") or ""
         script_path = script.get("path", "")
-        if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and len(content) > 10000:
+        if script_type in [".py", ".sh", ".ps1", ".bat", ".groovy"] and len(content) > 500:
             if "truncated_script_preview" not in reasons:
                 reasons.append("truncated_script_preview")
             if "read_script_raw" not in required_tools:
@@ -2383,6 +2385,52 @@ def _build_workflow_phase_b_entity(
             if tool_name not in allowed_tools:
                 allowed_tools.append(tool_name)
         synthesis_focus.append(f"补充 job 间 outputs 数据流：{', '.join(sorted(implicit_deps))}")
+
+    # ── 条件 7：关联脚本有深调用链（下游深度 ≥ 2）────────────────────────────
+    call_graph = raw_data.get("script_call_graph", {}) or {}
+    for script in related_scripts:
+        script_name = script.get("name", "") or ""
+        script_path_cg = script.get("path", "")
+        node_key = script_name if script_name in call_graph else script_path_cg
+        if node_key in call_graph:
+            visited = {node_key}
+            frontier = list(call_graph.get(node_key, []) or [])
+            depth = 0
+            while frontier and depth < 2:
+                depth += 1
+                next_frontier = []
+                for child in frontier:
+                    if child not in visited:
+                        visited.add(child)
+                        next_frontier.extend(call_graph.get(child, []) or [])
+                frontier = next_frontier
+            if depth >= 2:
+                if "deep_call_chain" not in reasons:
+                    reasons.append("deep_call_chain")
+                for t in ["get_script_call_chain", "get_script_content"]:
+                    if t not in allowed_tools:
+                        allowed_tools.append(t)
+                synthesis_focus.append(f"补充 {script_path_cg} 的多跳调用链结构")
+
+    # ── 条件 8：关联脚本被多个 workflow 共享 ─────────────────────────────────
+    for script in related_scripts:
+        script_path_sh = script.get("path", "")
+        called_by_sh = script.get("called_by", []) or []
+        caller_workflows = set()
+        for caller in called_by_sh:
+            wf_part = caller.split("::")[0] if "::" in caller else ""
+            if wf_part and wf_part.endswith(".yml"):
+                caller_workflows.add(wf_part)
+        if len(caller_workflows) >= 2:
+            if "shared_by_multiple_workflows" not in reasons:
+                reasons.append("shared_by_multiple_workflows")
+            for t in ["get_script_content", "search_workflows"]:
+                if t not in allowed_tools:
+                    allowed_tools.append(t)
+            synthesis_focus.append(
+                f"{script_path_sh} 被多个 workflow 共享"
+                f"（{', '.join(sorted(caller_workflows))}），需确认各调用场景差异"
+            )
 
     return {
         "entity_id": f"workflow:{wf_name}",
