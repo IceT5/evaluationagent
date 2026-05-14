@@ -12,6 +12,7 @@ from .compare_dimensions import (
     DimensionResult,
 )
 from evaluator.core.types import ComparisonResult
+from evaluator.utils.prompt_utils import markdown_to_html
 from .base_agent import BaseAgent, AgentMeta
 
 try:
@@ -73,6 +74,7 @@ class CompareAgent(BaseAgent):
         project_b = state.get("project_b")
         version_a = state.get("version_a")
         version_b = state.get("version_b")
+        analysis_type = state.get("analysis_type", "cicd")
         selected_dimensions = state.get("dimensions") or list(COMPARE_DIMENSIONS.keys())
 
         if not project_a or not project_b:
@@ -111,10 +113,29 @@ class CompareAgent(BaseAgent):
                 "comparison_result": None,
             }
 
-        ci_data_a = data_a.get("ci_data") or {}
-        ci_data_b = data_b.get("ci_data") or {}
         metadata_a = data_a.get("metadata", {})
         metadata_b = data_b.get("metadata", {})
+
+        if analysis_type == "ai":
+            return self._run_ai_compare(state, data_a, data_b, metadata_a, metadata_b)
+        elif analysis_type == "both":
+            return self._run_both_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+        else:
+            return self._run_cicd_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+
+    def _run_cicd_compare(
+        self,
+        state: Dict[str, Any],
+        data_a: Dict, data_b: Dict,
+        metadata_a: Dict, metadata_b: Dict,
+        selected_dimensions: List[str],
+    ) -> Dict[str, Any]:
+        """CICD 对比（原有逻辑）"""
+        project_a = state.get("project_a")
+        project_b = state.get("project_b")
+
+        ci_data_a = data_a.get("ci_data") or {}
+        ci_data_b = data_b.get("ci_data") or {}
         
         if not ci_data_a:
             return {
@@ -244,6 +265,177 @@ class CompareAgent(BaseAgent):
             "comparison_dir": comparison_dir,
         }
 
+    def _run_ai_compare(
+        self,
+        state: Dict[str, Any],
+        data_a: Dict, data_b: Dict,
+        metadata_a: Dict, metadata_b: Dict,
+    ) -> Dict[str, Any]:
+        """AI 工程化分析对比"""
+        project_a = state.get("project_a")
+        project_b = state.get("project_b")
+
+        # 从 ai/ 子目录加载数据
+        ai_data_a = self._load_ai_data(project_a, state.get("version_a"))
+        ai_data_b = self._load_ai_data(project_b, state.get("version_b"))
+
+        if not ai_data_a:
+            return {
+                **state,
+                "errors": state.get("errors", []) + [f"{project_a} 的 AI 分析数据不存在，请先完成分析"],
+                "comparison_result": None,
+            }
+        if not ai_data_b:
+            return {
+                **state,
+                "errors": state.get("errors", []) + [f"{project_b} 的 AI 分析数据不存在，请先完成分析"],
+                "comparison_result": None,
+            }
+
+        # 对比 items
+        items_a = {item.get("name", ""): item for item in ai_data_a.get("items", [])}
+        items_b = {item.get("name", ""): item for item in ai_data_b.get("items", [])}
+
+        added_items = set(items_b.keys()) - set(items_a.keys())
+        removed_items = set(items_a.keys()) - set(items_b.keys())
+        common_items = set(items_a.keys()) & set(items_b.keys())
+
+        # 对比 domains
+        domains_a = set(ai_data_a.get("domains", {}).keys())
+        domains_b = set(ai_data_b.get("domains", {}).keys())
+        added_domains = domains_b - domains_a
+        removed_domains = domains_a - domains_b
+
+        summary = (
+            f"AI 工程化对比: {project_a} vs {project_b}\n"
+            f"  Items: {len(items_a)} vs {len(items_b)} (新增 {len(added_items)}, 移除 {len(removed_items)}, 共有 {len(common_items)})\n"
+            f"  Domains: {len(domains_a)} vs {len(domains_b)} (新增 {len(added_domains)}, 移除 {len(removed_domains)})"
+        )
+
+        comparison_result = {
+            "comparison_id": "",
+            "project_a": project_a,
+            "project_b": project_b,
+            "analysis_type": "ai",
+            "summary": summary,
+            "added_items": sorted(added_items),
+            "removed_items": sorted(removed_items),
+            "common_items": sorted(common_items),
+            "added_domains": sorted(added_domains),
+            "removed_domains": sorted(removed_domains),
+        }
+
+        compare_md = self._generate_ai_compare_md(comparison_result, items_a, items_b)
+        compare_html = markdown_to_html(compare_md) if HAS_MARKDOWN else f"<pre>{compare_md}</pre>"
+
+        comparison_id = self.storage.save_comparison(
+            project_a=project_a,
+            project_b=project_b,
+            version_a=metadata_a.get("version_id"),
+            version_b=metadata_b.get("version_id"),
+            compare_md=compare_md,
+            compare_html=compare_html,
+            dimensions=[],
+        )
+
+        comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
+
+        return {
+            **state,
+            "comparison_result": {
+                **comparison_result,
+                "comparison_id": comparison_id,
+                "compare_html": compare_html,
+            },
+            "comparison_dir": comparison_dir,
+        }
+
+    def _run_both_compare(
+        self,
+        state: Dict[str, Any],
+        data_a: Dict, data_b: Dict,
+        metadata_a: Dict, metadata_b: Dict,
+        selected_dimensions: List[str],
+    ) -> Dict[str, Any]:
+        """同时对比 CICD 和 AI"""
+        # 先跑 CICD 对比
+        cicd_result = self._run_cicd_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+        if cicd_result.get("errors"):
+            return cicd_result
+
+        # 再跑 AI 对比
+        ai_result = self._run_ai_compare(state, data_a, data_b, metadata_a, metadata_b)
+
+        # 合并结果
+        comparison_result = cicd_result.get("comparison_result", {})
+        if ai_result.get("comparison_result"):
+            comparison_result["ai_diff"] = {
+                "added_items": ai_result["comparison_result"].get("added_items", []),
+                "removed_items": ai_result["comparison_result"].get("removed_items", []),
+                "added_domains": ai_result["comparison_result"].get("added_domains", []),
+                "removed_domains": ai_result["comparison_result"].get("removed_domains", []),
+            }
+            comparison_result["analysis_type"] = "both"
+
+        return {
+            **cicd_result,
+            "comparison_result": comparison_result,
+        }
+
+    def _load_ai_data(self, project_name: str, version_id: Optional[str] = None) -> Optional[Dict]:
+        """加载 AI 分析数据"""
+        try:
+            version_dir = self.storage.get_version_dir(project_name, version_id)
+            if not version_dir:
+                return None
+            version_path = Path(version_dir)
+
+            ai_data_path = version_path / "ai" / "ai_data.json"
+            if not ai_data_path.exists():
+                return None
+
+            with open(ai_data_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def _generate_ai_compare_md(self, comparison_result: Dict, items_a: Dict, items_b: Dict) -> str:
+        """生成 AI 对比的 Markdown 报告"""
+        lines = [
+            f"# AI 工程化对比报告",
+            f"",
+            f"## 概览",
+            f"",
+            f"| 指标 | {comparison_result['project_a']} | {comparison_result['project_b']} |",
+            f"|------|------|------|",
+            f"| Items 总数 | {len(items_a)} | {len(items_b)} |",
+            f"| 新增 | - | {len(comparison_result.get('added_items', []))} |",
+            f"| 移除 | {len(comparison_result.get('removed_items', []))} | - |",
+            f"| 共有 | {len(comparison_result.get('common_items', []))} | {len(comparison_result.get('common_items', []))} |",
+        ]
+
+        if comparison_result.get("added_items"):
+            lines.append(f"\n## 新增 Items\n")
+            for item in comparison_result["added_items"]:
+                lines.append(f"- {item}")
+
+        if comparison_result.get("removed_items"):
+            lines.append(f"\n## 移除 Items\n")
+            for item in comparison_result["removed_items"]:
+                lines.append(f"- {item}")
+
+        if comparison_result.get("added_domains"):
+            lines.append(f"\n## 新增 Domains\n")
+            for d in comparison_result["added_domains"]:
+                lines.append(f"- {d}")
+
+        if comparison_result.get("removed_domains"):
+            lines.append(f"\n## 移除 Domains\n")
+            for d in comparison_result["removed_domains"]:
+                lines.append(f"- {d}")
+
+        return "\n".join(lines)
+
     def _analyze_semantic_diff(
         self,
         project_a: str,
@@ -269,31 +461,43 @@ class CompareAgent(BaseAgent):
         dir_a = Path(version_dir_a)
         dir_b = Path(version_dir_b)
 
+        def _resolve_path(d: Path, filename: str) -> Path:
+            cicd_path = d / "cicd" / filename
+            if cicd_path.exists():
+                return cicd_path
+            return d / filename
+
         summary_a = {}
         summary_b = {}
-        if (dir_a / "analysis_summary.json").exists():
-            with open(dir_a / "analysis_summary.json", "r", encoding="utf-8") as f:
+        sa_path = _resolve_path(dir_a, "analysis_summary.json")
+        if sa_path.exists():
+            with open(sa_path, "r", encoding="utf-8") as f:
                 summary_a = json.load(f)
-        if (dir_b / "analysis_summary.json").exists():
-            with open(dir_b / "analysis_summary.json", "r", encoding="utf-8") as f:
+        sb_path = _resolve_path(dir_b, "analysis_summary.json")
+        if sb_path.exists():
+            with open(sb_path, "r", encoding="utf-8") as f:
                 summary_b = json.load(f)
 
         arch_a = {}
         arch_b = {}
-        if (dir_a / "architecture.json").exists():
-            with open(dir_a / "architecture.json", "r", encoding="utf-8") as f:
+        aa_path = _resolve_path(dir_a, "architecture.json")
+        if aa_path.exists():
+            with open(aa_path, "r", encoding="utf-8") as f:
                 arch_a = json.load(f)
-        if (dir_b / "architecture.json").exists():
-            with open(dir_b / "architecture.json", "r", encoding="utf-8") as f:
+        ab_path = _resolve_path(dir_b, "architecture.json")
+        if ab_path.exists():
+            with open(ab_path, "r", encoding="utf-8") as f:
                 arch_b = json.load(f)
 
         md_a = ""
         md_b = ""
-        if (dir_a / "CI_ARCHITECTURE.md").exists():
-            with open(dir_a / "CI_ARCHITECTURE.md", "r", encoding="utf-8") as f:
+        ma_path = _resolve_path(dir_a, "CI_ARCHITECTURE.md")
+        if ma_path.exists():
+            with open(ma_path, "r", encoding="utf-8") as f:
                 md_a = f.read()[:8000]
-        if (dir_b / "CI_ARCHITECTURE.md").exists():
-            with open(dir_b / "CI_ARCHITECTURE.md", "r", encoding="utf-8") as f:
+        mb_path = _resolve_path(dir_b, "CI_ARCHITECTURE.md")
+        if mb_path.exists():
+            with open(mb_path, "r", encoding="utf-8") as f:
                 md_b = f.read()[:8000]
 
         prompt = f"""## 项目 A: {project_a}

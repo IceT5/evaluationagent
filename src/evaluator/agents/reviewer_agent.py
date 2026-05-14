@@ -110,15 +110,18 @@ class ReviewerAgent(BaseAgent):
         
         ci_data_path = cicd_analysis.get("ci_data_path")
         if not ci_data_path:
-            ci_data_path = str(Path(project_path) / "ci_data.json")
-        
+            cicd_path = Path(project_path) / "cicd" / "ci_data.json"
+            ci_data_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "ci_data.json")
+
         report_path = cicd_analysis.get("report_path")
         if not report_path:
-            report_path = str(Path(project_path) / "CI_ARCHITECTURE.md")
-        
+            cicd_path = Path(project_path) / "cicd" / "CI_ARCHITECTURE.md"
+            report_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "CI_ARCHITECTURE.md")
+
         arch_json_path = cicd_analysis.get("architecture_json_path")
         if not arch_json_path:
-            arch_json_path = str(Path(project_path) / "architecture.json")
+            cicd_path = Path(project_path) / "cicd" / "architecture.json"
+            arch_json_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "architecture.json")
         
         print(f"\n{'='*50}")
         print("  报告验证")

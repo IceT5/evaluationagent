@@ -43,8 +43,11 @@ class DataExtractionAgent(BaseAgent):
         
         output_dir = Path(storage_dir) if storage_dir else Path(project_path)
         output_dir.mkdir(parents=True, exist_ok=True)
-        
-        ci_data_path = str(output_dir / "ci_data.json")
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
+        ci_data_path = str(cicd_dir / "ci_data.json")
         ci_data = self.ci_analyzer.extract_data(project_path, ci_data_path)
         
         workflows_count = len(ci_data.get("workflows", {}))

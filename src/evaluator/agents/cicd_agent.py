@@ -91,7 +91,7 @@ class CICDAgent(BaseAgent):
         print(f"{'='*50}")
         
         # 设置architecture_json_path（不直接修改state，在传递给orchestrator时设置）
-        architecture_json_path = f"{storage_dir}/architecture.json" if storage_dir else None
+        architecture_json_path = f"{storage_dir}/cicd/architecture.json" if storage_dir else None
         
         max_retries = 3
         result_state = None
@@ -192,7 +192,7 @@ class CICDAgent(BaseAgent):
                 # 这样保持向后兼容，同时内部代码使用统一的命名规范
                 "report_path": result_state.get("report_md"),
                 "architecture_json_path": result_state.get("architecture_json_path"),
-                "analysis_summary_path": f"{output_dir}/analysis_summary.json",
+                "analysis_summary_path": f"{output_dir}/cicd/analysis_summary.json",
             },
             "errors": state.get("errors", []),
         }

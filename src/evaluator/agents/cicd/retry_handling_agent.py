@@ -70,7 +70,10 @@ class RetryHandlingAgent(BaseAgent):
             output_dir = Path(output_dir)
         else:
             output_dir = Path(str(state.get("project_path", ".")))
-        
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
         if retry_mode == "retry":
             llm_response = self._retry_analysis(
                 ci_data, output_dir, retry_issues, existing_report
@@ -83,8 +86,8 @@ class RetryHandlingAgent(BaseAgent):
             response_filename = "llm_response_supplement.md"
         else:
             return {**state, "cicd_retry_result": generated_retry_result}
-        
-        response_path = output_dir / response_filename
+
+        response_path = cicd_dir / response_filename
         response_path.write_text(llm_response, encoding="utf-8")
         
         llm_responses = [{

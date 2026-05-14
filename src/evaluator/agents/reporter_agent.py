@@ -55,15 +55,18 @@ class ReporterAgent(BaseAgent):
         
         md_path = cicd_analysis.get("report_path")
         if not md_path:
-            md_path = str(data_dir / "CI_ARCHITECTURE.md")
-        
+            cicd_path = data_dir / "cicd" / "CI_ARCHITECTURE.md"
+            md_path = str(cicd_path) if cicd_path.exists() else str(data_dir / "CI_ARCHITECTURE.md")
+
         architecture_json_path = cicd_analysis.get("architecture_json_path")
         if not architecture_json_path:
-            architecture_json_path = str(data_dir / "architecture.json")
-        
+            cicd_path = data_dir / "cicd" / "architecture.json"
+            architecture_json_path = str(cicd_path) if cicd_path.exists() else str(data_dir / "architecture.json")
+
         ci_data_path = cicd_analysis.get("ci_data_path")
         if not ci_data_path:
-            ci_data_path = str(data_dir / "ci_data.json")
+            cicd_path = data_dir / "cicd" / "ci_data.json"
+            ci_data_path = str(cicd_path) if cicd_path.exists() else str(data_dir / "ci_data.json")
         
         if not Path(md_path).exists():
             print(f"\n⚠️ 未找到 Markdown 报告: {md_path}")

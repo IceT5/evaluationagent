@@ -252,11 +252,14 @@ class StorageManager:
         metadata_json["display_name"] = display_name or project_name
 
         self._save_json(version_dir / "metadata.json", metadata_json)
-        self._save_json(version_dir / "ci_data.json", ci_data)
+
+        cicd_dir = version_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+        self._save_json(cicd_dir / "ci_data.json", ci_data)
         self._save_text(version_dir / "report.md", report_md)
         self._save_text(version_dir / "report.html", report_html)
         if architecture_json:
-            self._save_json(version_dir / "architecture.json", architecture_json)
+            self._save_json(cicd_dir / "architecture.json", architecture_json)
 
         self._save_project_index(index)
         self._create_latest_link(project_name, version_id)
@@ -278,10 +281,10 @@ class StorageManager:
 
         return {
             "metadata": self._load_json(version_dir / "metadata.json") or {},
-            "ci_data": self._load_json(version_dir / "ci_data.json") or {},
+            "ci_data": self._load_json(version_dir / "cicd" / "ci_data.json") or self._load_json(version_dir / "ci_data.json") or {},
             "report_md": self._load_text(version_dir / "report.md") or "",
             "report_html": self._load_text(version_dir / "report.html") or "",
-            "architecture_json": self._load_json(version_dir / "architecture.json") or {},
+            "architecture_json": self._load_json(version_dir / "cicd" / "architecture.json") or self._load_json(version_dir / "architecture.json") or {},
         }
 
     def delete_project(self, project_name: str, version_id: Optional[str] = None) -> bool:

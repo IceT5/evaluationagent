@@ -56,6 +56,7 @@ class CompletionType(Enum):
     DIMENSION = "dimension"    # 对比维度
     FILE = "file"             # 文件路径
     URL = "url"               # URL地址
+    ANALYZER_FLAG = "analyzer_flag"  # 分析器 flag
 
 
 @dataclass
@@ -146,7 +147,16 @@ class CommandRegistry:
             )
 
         # 其他命令（无需参数补全）
-        for cmd in ["analyze", "list", "analyzers", "help", "version", "quit", "clear"]:
+        # analyze 单独注册，带 flag 补全
+        cls.register(
+            "analyze",
+            parameters=[
+                ParameterMeta("path", CompletionType.FILE, required=False, position=1),
+                ParameterMeta("flags", CompletionType.ANALYZER_FLAG, required=False),
+            ],
+            description="分析项目"
+        )
+        for cmd in ["list", "analyzers", "help", "version", "quit", "clear"]:
             cls.register(cmd, parameters=[], description=cmd)
 
 
@@ -179,6 +189,7 @@ class CommandCompleter(Completer):
             CompletionType.PROJECT: self._complete_projects,
             CompletionType.VERSION: self._complete_versions,
             CompletionType.DIMENSION: self._complete_dimensions,
+            CompletionType.ANALYZER_FLAG: self._complete_analyzer_flags,
         }
 
         # 缓存机制
@@ -330,6 +341,16 @@ class CommandCompleter(Completer):
                     display=dim,
                 )
 
+    def _complete_analyzer_flags(self, prefix: str, param: ParameterMeta, context: dict):
+        """分析器 flag 补全"""
+        for flag in ANALYZER_FLAGS:
+            if flag.startswith(prefix):
+                yield Completion(
+                    text=flag,
+                    start_position=-len(prefix),
+                    display=flag,
+                )
+
     def _get_projects(self) -> List[str]:
         """获取项目列表（带缓存）"""
         now = time.time()
@@ -359,8 +380,8 @@ class CommandParser:
     """命令解析器"""
     
     COMMANDS = {
-        "analyze": r"^/analyze(?:\s+(?P<type>\w+))?(?:\s+(?P<path>.+))?$",
-        "compare": r"^/compare\s+(?P<project_a>[^\s]+)\s+(?P<project_b>[^\s]+)(?:\s+--version-a\s+(?P<version_a>[^\s]+))?(?:\s+--version-b\s+(?P<version_b>[^\s]+))?(?:\s+--dim\s+(?P<dimensions>.+))?$",
+        "analyze": r"^/analyze(?:\s+(?P<raw_args>.+))?$",
+        "compare": r"^/compare\s+(?P<project_a>[^\s]+)\s+(?P<project_b>[^\s]+)(?:\s+--version-a\s+(?P<version_a>[^\s]+))?(?:\s+--version-b\s+(?P<version_b>[^\s]+))?(?:\s+--type\s+(?P<analysis_type>cicd|ai|both))?(?:\s+--dim\s+(?P<dimensions>.+))?$",
         "list": r"^/list(?:\s+--all)?$",
         "show": r"^/show(?:\s+(?P<name>.+?))?(?:\s+--version(?:\s+(?P<version>.+)))?$",
         "delete": r"^/delete(?:\s+(?P<name>.+?))?(?:\s+--version(?:\s+(?P<version>.+)))?$",
@@ -389,6 +410,13 @@ class CommandParser:
                 return cmd, match.groupdict() or {}
         
         return None, {}
+
+
+# 已知的分析器 flag → state 字段映射（可扩展）
+ANALYZER_FLAGS: Dict[str, str] = {
+    "--cicd": "run_cicd",
+    "--ai": "run_ai",
+}
 
 
 class CommandHandler:
@@ -783,40 +811,66 @@ class CommandHandler:
         
         self.output_func(f"未知命令: {command}")
         return False
-    
+
+    @staticmethod
+    def _parse_analyze_args(raw_args: str) -> Tuple[str, Dict[str, bool]]:
+        """从 raw_args 中分离 path 和分析器 flags"""
+        if not raw_args:
+            return "", {v: True for v in ANALYZER_FLAGS.values()}
+
+        tokens = raw_args.split()
+        path_tokens = []
+        flag_state = {}
+
+        for token in tokens:
+            if token.lower() in ANALYZER_FLAGS:
+                flag_state[ANALYZER_FLAGS[token.lower()]] = True
+            else:
+                path_tokens.append(token)
+
+        path = " ".join(path_tokens)
+
+        if flag_state:
+            result = {v: False for v in ANALYZER_FLAGS.values()}
+            result.update(flag_state)
+            return path, result
+        else:
+            return path, {v: True for v in ANALYZER_FLAGS.values()}
+
     def _handle_analyze(self, args: Dict[str, Any]) -> bool:
         """处理 /analyze 命令 - 使用 LangGraph 统一工作流"""
-        analyzer_type = args.get("type") or "cicd"
-        user_input = args.get("path") or ""
-        
+        raw_args = args.get("raw_args") or ""
+        user_input, run_flags = self._parse_analyze_args(raw_args)
+
         if not user_input:
-            self.output_func("用法: /analyze [type] <path|url>")
-            self.output_func("  type: 分析类型 (默认: cicd)")
+            flag_names = " | ".join(f.split("--")[1] for f in ANALYZER_FLAGS)
+            self.output_func("用法: /analyze <path|url> [--cicd] [--ai]")
             self.output_func("  path: 本地项目路径")
             self.output_func("  url:  GitHub/GitLab 仓库地址")
+            self.output_func(f"  分析器: --{flag_names}（默认全部运行）")
             self.output_func("")
             self.output_func("示例:")
             self.output_func("  /analyze ./my-project")
-            self.output_func("  /analyze cicd https://github.com/owner/repo")
+            self.output_func("  /analyze ./my-project --cicd")
+            self.output_func("  /analyze https://github.com/owner/repo --ai")
             return False
-        
+
         llm_config = None
         api_key = os.getenv("OPENAI_API_KEY")
         if api_key:
             llm_config = {"api_key": api_key, "base_url": os.getenv("OPENAI_BASE_URL")}
-        
+
         known_projects = [p.name for p in list_projects()]
-        
+
         initial_state = {
             "user_input": user_input,
             "intent": "analyze",
             "params": {
                 "project": user_input,
-                "analyzer_type": analyzer_type,
             },
             "orchestrator_decision": {
                 "intent": "analyze",
-                "params": {"project": user_input, "analyzer_type": analyzer_type},
+                "params": {"project": user_input},
                 "confidence": 1.0,
                 "needs_clarification": False,
                 "next_step": "input",
@@ -829,9 +883,12 @@ class CommandHandler:
             "errors": [],
             "warnings": [],
             "interactive_mode": resolve_interactive_mode(studio_mode=False),
+            **run_flags,
         }
-        
+
+        active_analyzers = [k.split("_")[1] for k, v in run_flags.items() if v]
         self.output_func(f"\n开始分析: {user_input}")
+        self.output_func(f"  分析器: {', '.join(active_analyzers)}")
         self.output_func("-" * 50)
         self.output_func("  [使用 LangGraph 工作流]")
 
@@ -894,18 +951,25 @@ class CommandHandler:
         version_a = args.get("version_a")
         version_b = args.get("version_b")
         dimensions_str = args.get("dimensions") or ""
+        analysis_type = args.get("analysis_type")
 
         if not project_a or not project_b:
-            self.output_func("用法: /compare <project_a> <project_b> [--version-a <v1>] [--version-b <v2>] [--dim <dimensions>]")
+            self.output_func("用法: /compare <project_a> <project_b> --type <cicd|ai|both> [options]")
             self.output_func("  project_a, project_b: 项目名称（必需）")
+            self.output_func("  --type: 对比类型 cicd|ai|both（必需）")
             self.output_func("  --version-a: 项目A的版本号（可选，默认最新）")
             self.output_func("  --version-b: 项目B的版本号（可选，默认最新）")
             self.output_func("  --dim: 对比维度，逗号分隔（可选）")
             self.output_func("")
             self.output_func("示例:")
-            self.output_func("  /compare proj1 proj2")
-            self.output_func("  /compare proj1 proj2 --version-a v1.0 --version-b v2.0")
-            self.output_func("  /compare proj1 proj2 --dim complexity,best_practices")
+            self.output_func("  /compare proj1 proj2 --type cicd")
+            self.output_func("  /compare proj1 proj2 --type ai")
+            self.output_func("  /compare proj1 proj2 --type both --dim complexity,best_practices")
+            return False
+
+        if not analysis_type:
+            self.output_func("错误: 必须指定 --type 参数 (cicd|ai|both)")
+            self.output_func("示例: /compare proj1 proj2 --type cicd")
             return False
 
         dimensions = None
@@ -931,6 +995,7 @@ class CommandHandler:
                 "version_a": version_a,
                 "version_b": version_b,
                 "dimensions": dimensions,
+                "analysis_type": analysis_type,
             },
             "orchestrator_decision": {
                 "intent": "compare",
@@ -939,7 +1004,8 @@ class CommandHandler:
                     "project_b": project_b,
                     "version_a": version_a,
                     "version_b": version_b,
-                    "dimensions": dimensions
+                    "dimensions": dimensions,
+                    "analysis_type": analysis_type,
                 },
                 "confidence": 1.0,
                 "needs_clarification": False,
@@ -953,13 +1019,14 @@ class CommandHandler:
             "version_a": version_a,
             "version_b": version_b,
             "dimensions": dimensions,
+            "analysis_type": analysis_type,
             "current_step": "",
             "completed_steps": [],
             "errors": [],
             "warnings": [],
         }
-        
-        self.output_func(f"\n开始对比: {project_a} vs {project_b}")
+
+        self.output_func(f"\n开始对比: {project_a} vs {project_b} (类型: {analysis_type})")
         self.output_func("-" * 50)
         self.output_func("  [使用 LangGraph 工作流]")
         
@@ -1554,7 +1621,7 @@ class CommandHandler:
         result = None
         
         if intent == Intent.ANALYZE:
-            result = self._handle_analyze({"path": params.get("project") or params.get("url", "")})
+            result = self._handle_analyze({"raw_args": params.get("project") or params.get("url", "")})
         
         elif intent == Intent.COMPARE:
             result = self._handle_compare({

@@ -760,17 +760,20 @@ class LLMInvocationAgent(BaseAgent):
             self.llm = get_default_client()
         
         output_dir = Path(storage_dir) if storage_dir else Path(str(state.get("project_path", ".")))
-        
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
         if prompt_strategy == "multi_round":
             responses = self._multi_round_call(state)
         else:
             responses = self._parallel_calls(prompts)
-        
+
         key_configs = self._extract_key_configs_from_responses(responses)
-        
+
         merged_response = self._merge_responses(responses, ci_data, state.get("ci_data_path") or "")
-        
-        response_path = output_dir / "llm_response.md"
+
+        response_path = cicd_dir / "llm_response.md"
         response_path.write_text(merged_response, encoding="utf-8")
         
         main_multi_round = next((r for r in responses if r.get("prompt_path") == "main_multi_round"), {})

@@ -36,8 +36,11 @@ class QualityCheckAgent(BaseAgent):
         assembled_data = state.get("cicd_assembled_data") or {}
         
         output_dir = Path(storage_dir) if storage_dir else Path(str(state.get("project_path", ".")))
-        
-        architecture_json_path = str(output_dir / "architecture.json")
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
+        architecture_json_path = str(cicd_dir / "architecture.json")
 
         contract_result = self._contract_check(batch_input_context)
         if contract_result["status"] != "passed":

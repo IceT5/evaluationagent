@@ -183,8 +183,11 @@ class ReportGenerationAgent(BaseAgent):
             output_dir = Path(storage_dir)
         else:
             output_dir = Path(state.get("project_path", "."))
-        
-        report_path = str(output_dir / "CI_ARCHITECTURE.md")
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
+        report_path = str(cicd_dir / "CI_ARCHITECTURE.md")
 
         if report_artifacts.get("sections"):
             rendered_markdown = self._render_markdown_from_report_artifacts(report_artifacts)
@@ -270,8 +273,11 @@ class SummaryGenerationAgent(BaseAgent):
             output_dir = Path(storage_dir)
         else:
             output_dir = Path(state.get("project_path", "."))
-        
-        summary_path = str(output_dir / "analysis_summary.json")
+
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
+        summary_path = str(cicd_dir / "analysis_summary.json")
         
         print("\n[Summary Generation] 生成分析摘要...")
         
