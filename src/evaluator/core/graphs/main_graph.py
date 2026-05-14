@@ -35,8 +35,6 @@ from evaluator.core.routes import (
     route_after_handler,
     finalize_node,
     route_after_finalize,
-    route_after_reviewer_v2,
-    prepare_ai_retry,
     prepare_cicd_retry,
 )
 
@@ -213,19 +211,14 @@ def create_main_graph(
     else:
         workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
 
-    # AI 节点：嵌入 AI 子图
+    # AI 节点：使用专用 wrapper，内置重试准备逻辑
     ai_agent = agents["ai"]
-    ai_orchestrator = ai_agent._get_orchestrator()
-    if ai_orchestrator and ai_orchestrator.graph:
-        workflow.add_node("ai", ai_orchestrator.graph)
-    else:
-        workflow.add_node("ai", _create_node(ai_agent, studio_mode=studio_mode))
+    workflow.add_node("ai", _create_ai_node(ai_agent, studio_mode=studio_mode))
 
     # Finalize 汇聚节点
     workflow.add_node("finalize", finalize_node)
 
-    # AI retry 准备节点
-    workflow.add_node("ai_retry_prep", prepare_ai_retry)
+    # AI retry 准备已内置到 _create_ai_node 中
 
     workflow.add_node("reviewer", _create_node(agents["reviewer"], studio_mode=studio_mode))
     workflow.add_node("report_fix_apply", _create_node(agents["report_fix_apply"], studio_mode=studio_mode))
@@ -282,7 +275,7 @@ def create_main_graph(
     workflow.add_conditional_edges(
         "reviewer",
         route_after_reviewer,
-        {"report_fix_apply": "report_fix_apply", "reporter": "reporter", "cicd": "cicd", "orchestrator": "orchestrator"}
+        {"report_fix_apply": "report_fix_apply", "reporter": "reporter", "cicd": "cicd", "ai": "ai"}
     )
 
     # AI 子图完成后 → finalize
@@ -295,9 +288,6 @@ def create_main_graph(
         {"reviewer": "reviewer", "error_handler": "error_handler"}
     )
 
-    # AI retry 路径
-    workflow.add_edge("ai_retry_prep", "ai")
-    
     workflow.add_conditional_edges(
         "report_fix_apply",
         route_after_report_fix,
@@ -418,16 +408,32 @@ def _create_cicd_node(agent, studio_mode: bool = False):
     def node(state: EvaluatorState) -> EvaluatorState:
         from evaluator.core.routes import prepare_cicd_retry
         state = _ensure_interactive_mode(state, studio_mode=studio_mode)
-        
+
         retry_mode = state.get("cicd_retry_mode")
         retry_result = state.get("cicd_retry_result") or {}
         print(f"  [CICD Node] cicd_retry_mode={retry_mode}, retry_requested={retry_result.get('requested', False)}")
-        
+
         if retry_mode or retry_result.get("requested"):
             retry_updates = prepare_cicd_retry(state)
             print(f"  [CICD Node] prepare_cicd_retry: retry_mode={retry_updates.get('retry_mode')}, issues={len(retry_updates.get('retry_issues', []))}")
             state = {**state, **retry_updates}
-        
+
+        result = agent.safe_run(state)
+        return result
+    return node
+
+
+def _create_ai_node(agent, studio_mode: bool = False):
+    """创建 AIAgent 节点 — 内置重试准备逻辑（镜像 _create_cicd_node）"""
+    def node(state: EvaluatorState) -> EvaluatorState:
+        from evaluator.core.routes import prepare_ai_retry
+        state = _ensure_interactive_mode(state, studio_mode=studio_mode)
+
+        ai_retry_hint = state.get("ai_retry_hint")
+        if ai_retry_hint:
+            retry_updates = prepare_ai_retry(state)
+            state = {**state, **retry_updates}
+
         result = agent.safe_run(state)
         return result
     return node

@@ -390,12 +390,12 @@ def route_after_validate(state: EvaluatorState) -> Literal["input", "orchestrato
 
 
 @traceable(name="route_after_reviewer", run_type="chain", tags=['router', 'reviewer'])
-def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "cicd", "orchestrator"]:
-    """ReviewerAgent 后的路由
+def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "cicd", "ai"]:
+    """ReviewerAgent 后的路由（支持 CICD + AI）
 
     按 policy decision 分流：
     - fix: 进入 report_fix_apply
-    - retry: 重试 cicd
+    - retry: 根据 cicd_review_result / ai_review_result 独立判断重试谁
     - pass: 继续 reporter
     """
     review_result = state.get("review_result", {}) or {}
@@ -405,12 +405,18 @@ def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "
         return "report_fix_apply"
 
     if decision == "retry":
-        return "cicd"
+        cicd_needs_retry = state.get("cicd_review_result", {}).get("needs_retry", False)
+        ai_needs_retry = state.get("ai_review_result", {}).get("needs_retry", False)
 
-    if decision == "pass":
-        return "reporter"
+        cicd_retry_count = state.get("cicd_retry_count", 0)
+        ai_retry_count = state.get("ai_retry_count", 0)
 
-    return "orchestrator"
+        if cicd_needs_retry and cicd_retry_count < 2:
+            return "cicd"
+        if ai_needs_retry and ai_retry_count < 2:
+            return "ai"
+
+    return "reporter"
 
 
 @traceable(name="route_after_report_fix", run_type="chain", tags=['router', 'fix'])
@@ -510,43 +516,6 @@ def route_after_finalize(state: EvaluatorState) -> Literal["reviewer", "error_ha
     if not overall.get("any_completed", False):
         return "error_handler"
     return "reviewer"
-
-
-@traceable(name="route_after_reviewer_v2", run_type="chain", tags=['router', 'reviewer'])
-def route_after_reviewer_v2(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "cicd_retry", "ai_retry", "cicd"]:
-    """ReviewerAgent 后的路由（支持 CICD + AI）
-
-    按 policy decision 分流：
-    - fix: 进入 report_fix_apply
-    - retry: 根据 analysis_type 决定重试哪个子图
-    - pass: 继续 reporter
-    """
-    review_result = state.get("review_result", {}) or {}
-    decision = review_result.get("decision", "pass")
-
-    if decision == "fix":
-        return "report_fix_apply"
-
-    if decision == "retry":
-        analysis_type = state.get("analysis_type", "cicd")
-        if analysis_type == "ai":
-            ai_retry_count = state.get("ai_retry_count", 0)
-            if ai_retry_count < 2:
-                return "ai_retry"
-        elif analysis_type == "both":
-            cicd_retry_count = state.get("cicd_retry_count", 0)
-            if cicd_retry_count < 3:
-                return "cicd_retry"
-            ai_retry_count = state.get("ai_retry_count", 0)
-            if ai_retry_count < 2:
-                return "ai_retry"
-        else:
-            return "cicd_retry"
-
-    if decision == "pass":
-        return "reporter"
-
-    return "reporter"
 
 
 @traceable(name="prepare_ai_retry", run_type="chain", tags=['router', 'ai_retry'])
