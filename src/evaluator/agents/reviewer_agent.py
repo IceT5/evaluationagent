@@ -63,7 +63,7 @@ class ReviewerAgent(BaseAgent):
             name="ReviewerAgent",
             description="验证报告的准确性和完整性，决定是否需要重试",
             category="analysis",
-            inputs=["cicd_analysis", "project_path", "report_md"],
+            inputs=["cicd_analysis", "project_path", "cicd_report_md"],
             outputs=["review_result", "review_issues", "corrected_report"],
             dependencies=["CICDAgent"],
         )

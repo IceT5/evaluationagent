@@ -282,7 +282,7 @@ class StorageManager:
         return {
             "metadata": self._load_json(version_dir / "metadata.json") or {},
             "ci_data": self._load_json(version_dir / "cicd" / "ci_data.json") or self._load_json(version_dir / "ci_data.json") or {},
-            "report_md": self._load_text(version_dir / "report.md") or "",
+            "cicd_report_md": self._load_text(version_dir / "report.md") or "",
             "report_html": self._load_text(version_dir / "report.html") or "",
             "architecture_json": self._load_json(version_dir / "cicd" / "architecture.json") or self._load_json(version_dir / "architecture.json") or {},
         }

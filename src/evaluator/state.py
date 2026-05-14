@@ -99,7 +99,7 @@ class EvaluatorState(TypedDict, total=False):
     cicd_analysis: Optional[Dict]
     validation_result: Optional[Dict]
     contract_check_result: Optional[Dict]
-    report_md: Optional[str]
+    cicd_report_md: Optional[str]
     report_html: Optional[str]
     architecture_json: Optional[Dict]
     analysis_summary: Optional[Dict]

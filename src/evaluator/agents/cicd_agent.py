@@ -169,7 +169,7 @@ class CICDAgent(BaseAgent):
                 "ci_data": result_state.get("ci_data"),
                 "workflow_count": result_state.get("workflow_count", 0),
                 "organized_stage_details": result_state.get("organized_stage_details"),
-                "report_md": result_state.get("report_md"),
+                "cicd_report_md": result_state.get("cicd_report_md"),
                 "architecture_json": result_state.get("architecture_json"),
                 "errors": state.get("errors", []) + result_state.get("errors", []),
             }
@@ -188,9 +188,9 @@ class CICDAgent(BaseAgent):
                 "workflows_count": workflow_count,
                 "actions_count": actions_count,
                 "ci_data_path": result_state.get("ci_data_path"),
-                # 字段名映射：内部 state 使用 report_md，对外接口 cicd_analysis 使用 report_path
+                # 字段名映射：内部 state 使用 cicd_report_md，对外接口 cicd_analysis 使用 report_path
                 # 这样保持向后兼容，同时内部代码使用统一的命名规范
-                "report_path": result_state.get("report_md"),
+                "report_path": result_state.get("cicd_report_md"),
                 "architecture_json_path": result_state.get("architecture_json_path"),
                 "analysis_summary_path": f"{output_dir}/cicd/analysis_summary.json",
             },

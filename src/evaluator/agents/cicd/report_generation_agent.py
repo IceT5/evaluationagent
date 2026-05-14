@@ -17,7 +17,7 @@ class ReportGenerationAgent(BaseAgent):
     - storage_dir: 存储目录
     
     输出（EvaluatorState）:
-    - report_md: Markdown报告路径
+    - cicd_report_md: Markdown报告路径
     - report_html: HTML报告路径
     """
     
@@ -28,7 +28,7 @@ class ReportGenerationAgent(BaseAgent):
             description="生成Markdown报告",
             category="output",
             inputs=["ci_data_path", "merged_response", "storage_dir"],
-            outputs=["report_md"],
+            outputs=["cicd_report_md"],
             dependencies=["StageOrganizationAgent"],
         )
     
@@ -223,7 +223,7 @@ class ReportGenerationAgent(BaseAgent):
         
         return {
             **state,
-            "report_md": report_path,
+            "cicd_report_md": report_path,
         }
 
 
@@ -313,7 +313,7 @@ class SummaryGenerationAgent(BaseAgent):
                     "workflows_count": workflow_count,
                     "actions_count": actions_count,
                     "ci_data_path": state.get("ci_data_path"),
-                    "report_path": state.get("report_md"),
+                    "report_path": state.get("cicd_report_md"),
                     "architecture_json_path": state.get("architecture_json_path"),
                     "analysis_summary_path": summary_path,
                 },
@@ -345,7 +345,7 @@ class SummaryGenerationAgent(BaseAgent):
                     "workflows_count": workflow_count,
                     "actions_count": actions_count,
                     "ci_data_path": state.get("ci_data_path"),
-                    "report_path": state.get("report_md"),
+                    "report_path": state.get("cicd_report_md"),
                     "architecture_json_path": state.get("architecture_json_path"),
                     "analysis_summary_path": summary_path,
                 },
@@ -373,7 +373,7 @@ class SummaryGenerationAgent(BaseAgent):
                 "workflows_count": workflow_count,
                 "actions_count": actions_count,
                 "ci_data_path": state.get("ci_data_path"),
-                "report_path": state.get("report_md"),
+                "report_path": state.get("cicd_report_md"),
                 "architecture_json_path": state.get("architecture_json_path"),
                 "analysis_summary_path": summary_path,
             },

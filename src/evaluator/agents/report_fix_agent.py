@@ -24,7 +24,7 @@ class ReportFixApplyAgent(BaseAgent):
             name="ReportFixApplyAgent",
             description="自动执行幻觉修复",
             category="analysis",
-            inputs=["review_issues", "report_md", "ci_data", "architecture_json", "fix_attempt_count"],
+            inputs=["review_issues", "cicd_report_md", "ci_data", "architecture_json", "fix_attempt_count"],
             outputs=["corrected_report", "architecture_json", "fix_result", "fix_attempt_count"],
             dependencies=["ReviewerAgent"],
         )
@@ -94,7 +94,7 @@ class ReportFixApplyAgent(BaseAgent):
     def _read_report(self, state: Dict[str, Any]) -> str:
         report = state.get("corrected_report")
         if not report:
-            report_path = state.get("report_md", "")
+            report_path = state.get("cicd_report_md", "")
             if report_path and Path(report_path).exists():
                 report = Path(report_path).read_text(encoding="utf-8")
             else:

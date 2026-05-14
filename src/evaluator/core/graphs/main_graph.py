@@ -543,7 +543,7 @@ def _cicd_finalize(state: EvaluatorState) -> EvaluatorState:
             "jobs_count": jobs_count,
             "actions_count": actions_count,
             "ci_data_path": state.get("ci_data_path"),
-            "report_path": state.get("report_md"),
+            "report_path": state.get("cicd_report_md"),
             "architecture_json_path": state.get("architecture_json_path"),
             "analysis_summary_path": f"{output_dir}/analysis_summary.json",
         },

@@ -124,7 +124,7 @@ def get_report(project_name: str, version: str = None) -> Optional[Dict[str, Any
     return {
         "metadata": data.get("metadata", {}),
         "report_html": data.get("report_html"),
-        "report_md": data.get("report_md"),
+        "cicd_report_md": data.get("cicd_report_md"),
         "ci_data": data.get("ci_data"),
         "architecture_json": data.get("architecture_json"),
     }

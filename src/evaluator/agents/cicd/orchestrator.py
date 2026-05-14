@@ -77,7 +77,7 @@ class CICDOrchestrator(BaseAgent):
             description="编排CI/CD分析子Agent",
             category="orchestration",
             inputs=["project_path", "storage_dir", "display_name"],
-            outputs=["cicd_analysis", "report_md", "architecture_json"],
+            outputs=["cicd_analysis", "cicd_report_md", "architecture_json"],
             dependencies=[
                 "DataExtractionAgent",
                 "AnalysisPlanningAgent",
@@ -252,7 +252,7 @@ class CICDOrchestrator(BaseAgent):
                 "status": "failed",
                 "workflows_count": state.get("workflow_count", 0),
                 "ci_data_path": state.get("ci_data_path"),
-                "report_path": state.get("report_md"),
+                "report_path": state.get("cicd_report_md"),
                 "architecture_json_path": state.get("architecture_json_path"),
             },
         }
