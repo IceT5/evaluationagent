@@ -1,5 +1,5 @@
 """LangGraph 路由函数 - 条件分支定义"""
-from typing import Literal, Dict, Any
+from typing import Literal, Dict, Any, List, Union
 from langsmith import traceable
 
 from evaluator.state import EvaluatorState
@@ -40,23 +40,44 @@ def route_after_input(state: EvaluatorState) -> Literal["loader", "error_handler
 
 
 @traceable(name="route_after_loader", run_type="chain", tags=['router', 'loader'])
-def route_after_loader(state: EvaluatorState) -> Literal["cicd", "error_handler", "skip", "orchestrator"]:
-    """加载后的路由
-    
+def route_after_loader(state: EvaluatorState) -> Union[List[str], str]:
+    """加载后的路由（支持并行触发 cicd + ai）
+
     Returns:
-        cicd: 继续 CI/CD 分析
-        error_handler: 处理错误
-        skip: 跳过（无有效数据）
-        orchestrator: 正常完成，返回编排器
+        ["cicd", "ai"]: 并行触发两个子图（analyze 意图，默认行为）
+        ["cicd"]: 只触发 CICD
+        ["ai"]: 只触发 AI
+        "orchestrator": 非分析意图，回到编排器
+        "error_handler": 处理错误
+        "skip": 跳过
+        "finalize": 都不运行
     """
     if state.get("errors"):
         return "error_handler"
-    
+
     project_path = state.get("project_path")
     if not project_path:
         return "skip"
-    
-    return "orchestrator"
+
+    # 非 analyze 意图，回到编排器处理
+    intent = state.get("intent", "")
+    if intent not in ("analyze", ""):
+        return "orchestrator"
+
+    # 分析意图：根据 run_cicd / run_ai 标志决定触发哪些子图
+    run_cicd = state.get("run_cicd", True)
+    run_ai = state.get("run_ai", True)
+
+    targets = []
+    if run_cicd:
+        targets.append("cicd")
+    if run_ai:
+        targets.append("ai")
+
+    if not targets:
+        return "finalize"
+
+    return targets
 
 
 @traceable(name="route_after_cicd", run_type="chain", tags=['router', 'cicd'])
@@ -424,19 +445,124 @@ def route_after_report_fix(state: EvaluatorState) -> Literal["reviewer", "report
 @traceable(name="route_after_handler", run_type="chain", tags=['router', 'handler'])
 def route_after_handler(state: EvaluatorState) -> Literal["error_handler", "end"]:
     """handler 之后的路由
-    
+
     检查是否有错误，决定是否进入 error_handler。
-    
+
     Args:
         state: 当前状态，包含 errors
-    
+
     Returns:
         error_handler: 有错误，进入错误处理
         end: 无错误，结束流程
     """
     errors = state.get("errors", [])
-    
+
     if errors:
         return "error_handler"
-    
+
     return "end"
+
+
+# ========== AI 分析路由 ==========
+
+@traceable(name="finalize_node", run_type="chain", tags=['router', 'finalize'])
+def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
+    """汇聚 CICD 和 AI 子图的执行状态
+
+    轻量汇总，不做 LLM 调用或复杂计算。
+    """
+    cicd_completed = state.get("cicd_report_md") is not None or state.get("cicd_analysis", {}).get("status") == "no_cicd"
+    ai_completed = state.get("ai_report_md") is not None or state.get("ai_item_count", 0) == 0
+
+    has_cicd = state.get("cicd_report_md") is not None
+    has_ai = state.get("ai_report_md") is not None
+
+    if has_cicd and has_ai:
+        analysis_type = "both"
+    elif has_ai:
+        analysis_type = "ai"
+    else:
+        analysis_type = "cicd"
+
+    return {
+        "analysis_type": analysis_type,
+        "overall_status": {
+            "cicd": {
+                "run": state.get("run_cicd", True),
+                "completed": cicd_completed,
+                "retry_count": state.get("cicd_retry_count", 0),
+            },
+            "ai": {
+                "run": state.get("run_ai", True),
+                "completed": ai_completed,
+                "retry_count": state.get("ai_retry_count", 0),
+            },
+            "any_completed": cicd_completed or ai_completed,
+            "both_completed": cicd_completed and ai_completed,
+        },
+    }
+
+
+@traceable(name="route_after_finalize", run_type="chain", tags=['router', 'finalize'])
+def route_after_finalize(state: EvaluatorState) -> Literal["reviewer", "error_handler"]:
+    """finalize 后的路由"""
+    overall = state.get("overall_status", {})
+    if not overall.get("any_completed", False):
+        return "error_handler"
+    return "reviewer"
+
+
+@traceable(name="route_after_reviewer_v2", run_type="chain", tags=['router', 'reviewer'])
+def route_after_reviewer_v2(state: EvaluatorState) -> Literal["report_fix_apply", "reporter", "cicd_retry", "ai_retry", "cicd"]:
+    """ReviewerAgent 后的路由（支持 CICD + AI）
+
+    按 policy decision 分流：
+    - fix: 进入 report_fix_apply
+    - retry: 根据 analysis_type 决定重试哪个子图
+    - pass: 继续 reporter
+    """
+    review_result = state.get("review_result", {}) or {}
+    decision = review_result.get("decision", "pass")
+
+    if decision == "fix":
+        return "report_fix_apply"
+
+    if decision == "retry":
+        analysis_type = state.get("analysis_type", "cicd")
+        if analysis_type == "ai":
+            ai_retry_count = state.get("ai_retry_count", 0)
+            if ai_retry_count < 2:
+                return "ai_retry"
+        elif analysis_type == "both":
+            cicd_retry_count = state.get("cicd_retry_count", 0)
+            if cicd_retry_count < 3:
+                return "cicd_retry"
+            ai_retry_count = state.get("ai_retry_count", 0)
+            if ai_retry_count < 2:
+                return "ai_retry"
+        else:
+            return "cicd_retry"
+
+    if decision == "pass":
+        return "reporter"
+
+    return "reporter"
+
+
+@traceable(name="prepare_ai_retry", run_type="chain", tags=['router', 'ai_retry'])
+def prepare_ai_retry(state: EvaluatorState) -> Dict[str, Any]:
+    """准备 AI 重试参数"""
+    review_result = state.get("review_result", {}) or {}
+    retry_count = state.get("ai_retry_count", 0)
+
+    quotas = [20, 16, 12]
+    next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
+
+    return {
+        "ai_retry_count": retry_count + 1,
+        "ai_retry_hint": {
+            "previous_issues": review_result.get("issues", []),
+            "previous_warnings": review_result.get("warnings", []),
+        },
+        "ai_tool_quota_per_item": next_quota,
+    }

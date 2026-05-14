@@ -1,0 +1,534 @@
+"""AI 分析 Prompt 生成器
+
+生成 3 轮 main rounds（概览 + 域划分 + JSON 域结构）+
+batch prompts（逐 item 深入分析，支持 Tool Use）。
+
+复用 prompt_utils.split_items_by_tokens 做批次划分。
+"""
+
+import json
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from evaluator.utils.prompt_utils import (
+    estimate_token_size,
+    split_items_by_tokens,
+)
+
+
+AI_SYSTEM_PROMPT = """你是 AI 工程化分析专家，负责分析项目中的 Agent/Skill/工具配置，识别架构关系、功能域划分与工程质量问题。
+
+重要规则：
+1. 必须使用中文输出
+2. 每轮只输出当前要求的章节，不要输出其他内容
+3. 等待用户指令后再输出下一章节
+4. 输出格式必须严格按照要求
+5. 所有分析必须基于提供的项目数据，不要凭空编造
+"""
+
+BATCH_TOKEN_BUDGET = 108_000  # 单批次 item 预算 (tokens * 4 ≈ chars)
+
+
+def generate_ai_prompts(ai_data: Dict, output_dir: str) -> Dict[str, Any]:
+    """生成 AI 分析所需的全部 prompt
+
+    Args:
+        ai_data: scan_ai_files 返回值
+        output_dir: prompt 输出目录
+
+    Returns:
+        {
+            "main_rounds": [round0_prompt, round1_prompt, round2_prompt],
+            "main_system_prompt": str,
+            "batch_files": [path1, path2, ...],
+            "batch_inputs": [{batch_index, items, ...}],
+            "prompt_strategy": "multi_round_with_tool_use",
+            "global_context": str,
+        }
+    """
+    out = Path(output_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    items = ai_data.get("items", [])
+    project_name = ai_data.get("project_name", "unknown")
+
+    # Build relationships
+    from evaluator.skills.ai_analyzer.ai_data_extractor import build_relationships
+    relationships = build_relationships(items)
+
+    # Build global context (full, for main rounds)
+    from evaluator.skills.ai_analyzer.ai_data_extractor import build_global_context
+    global_context = build_global_context(items, relationships, project_name=project_name)
+
+    # Generate 3 main rounds
+    main_rounds = [
+        _generate_round_0(items, relationships, project_name),
+        _generate_round_1(items, relationships, project_name),
+        _generate_round_2(),
+    ]
+
+    # Generate batch prompts
+    non_spec_items = [i for i in items if i.get("type") != "spec_doc"]
+    spec_items = [i for i in items if i.get("type") == "spec_doc"]
+
+    # Split by token budget
+    batch_inputs = _generate_batch_inputs(
+        non_spec_items, spec_items, relationships, global_context, project_name
+    )
+
+    # Write batch files
+    batch_files = []
+    for bi in batch_inputs:
+        fname = f"batch_{bi['batch_index'] + 1}_of_{bi['total_batches']}.md"
+        fpath = out / fname
+        fpath.write_text(bi["prompt"], encoding="utf-8")
+        batch_files.append(str(fpath))
+
+    return {
+        "main_rounds": main_rounds,
+        "main_system_prompt": AI_SYSTEM_PROMPT,
+        "batch_files": batch_files,
+        "batch_inputs": batch_inputs,
+        "prompt_strategy": "multi_round_with_tool_use",
+        "global_context": global_context,
+    }
+
+
+# ─── Main Round Generators ────────────────────────────────
+
+def _generate_round_0(items: List[Dict], relationships: Dict, project_name: str) -> str:
+    """Round 0: 全局概览 + 约束识别"""
+    stats = {}
+    for item in items:
+        t = item.get("type", "unknown")
+        stats[t] = stats.get(t, 0) + 1
+
+    spec_docs = [i for i in items if i.get("type") == "spec_doc"]
+    spec_list = "\n".join(f"- {i['path']}" for i in spec_docs)
+
+    # Relationship summary
+    all_pairs = relationships.get("all_pairs", [])
+    pair_count = len(all_pairs)
+    isolated = _get_isolated_items(items, relationships)
+
+    # Constraint summary from spec docs
+    constraint_parts = []
+    for sd in spec_docs:
+        cs = sd.get("constraint_summary", "")
+        if cs:
+            constraint_parts.append(f"### {sd['name']}\n{cs[:500]}")
+    constraint_text = "\n\n".join(constraint_parts) if constraint_parts else "无"
+
+    type_stats = "\n".join(f"- {t}: {c}" for t, c in sorted(stats.items()))
+
+    return f"""# AI 工程化分析 - Round 0: 全局概览
+
+## 项目信息
+- 项目名称: {project_name}
+- AI 工具类型统计:
+{type_stats}
+
+## 规范文档列表
+{spec_list or "无规范文档"}
+
+## 调用关系摘要
+- 调用关系总数: {pair_count}
+- 孤立 items: {', '.join(isolated) if isolated else '无'}
+
+## 规范文档约束摘要
+{constraint_text}
+
+---
+
+请输出【项目 AI 工程化概述】章节，包含：
+1. 项目 AI 工具化整体特点（使用了哪些 AI 框架/平台）
+2. Agent/Skill/Config 数量与分布
+3. 规范文档覆盖情况
+4. 调用关系密度（是否存在孤立 item）
+5. 关键约束与初步风险点
+"""
+
+
+def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str) -> str:
+    """Round 1: 功能域划分"""
+    # Build item summary list
+    summaries = []
+    for item in items:
+        parts = [f"- **{item['name']}** ({item.get('type', 'unknown')}): {item.get('description', 'N/A')}"]
+        if item.get("tools"):
+            parts.append(f"  工具: {', '.join(item['tools'])}")
+        summaries.append("\n".join(parts))
+
+    item_list = "\n".join(summaries)
+
+    # Relationship pairs
+    all_pairs = relationships.get("all_pairs", [])
+    pair_lines = [f"- {p['from']} → {p['to']} ({p['type']})" for p in all_pairs]
+    pair_text = "\n".join(pair_lines) if pair_lines else "无调用关系"
+
+    # Spec constraint summary
+    spec_docs = [i for i in items if i.get("type") == "spec_doc"]
+    constraint_parts = []
+    for sd in spec_docs:
+        cs = sd.get("constraint_summary", "")
+        if cs:
+            constraint_parts.append(f"### {sd['name']}\n{cs[:500]}")
+    constraint_text = "\n\n".join(constraint_parts) if constraint_parts else ""
+
+    constraint_section = ""
+    if constraint_text:
+        constraint_section = f"""
+## 规范文档约束摘要
+{constraint_text}
+"""
+
+    return f"""# AI 工程化分析 - Round 1: 功能域划分
+
+## 全量 Item 摘要清单
+{item_list}
+
+## 调用关系（逐条）
+{pair_text}
+{constraint_section}
+---
+
+请根据以上清单和调用关系，将所有 item 划分为功能域。
+
+输出要求：
+1. 先输出功能域划分表格（| 域名 | 包含 items | 说明 |）
+2. 再输出每个域的展开说明
+
+约束：
+- 每个 item 只能属于一个域
+- 不得遗漏任何 item
+- 域数量 2-8 个
+"""
+
+
+def _generate_round_2() -> str:
+    """Round 2: JSON 域结构（纯格式转换）"""
+    return """# AI 工程化分析 - Round 2: JSON 域结构
+
+请将 Round 1 的功能域划分转换为 JSON 格式。
+
+这是格式转换，不是重新设计。禁止合并域、重命名域、重新分类。
+
+必须使用以下标记包裹：
+<!-- AI_DOMAIN_JSON
+{ ... }
+AI_DOMAIN_JSON -->
+
+JSON 结构：
+{
+  "domains": [
+    {
+      "id": "domain-xxx",
+      "name": "域名称",
+      "items": [
+        {"name": "item-name", "type": "agent|skill|config|spec_doc", "description": "..."}
+      ]
+    }
+  ],
+  "cross_domain_links": [
+    {"source": "domain-a", "target": "domain-b", "reason": "..."}
+  ]
+}
+"""
+
+
+# ─── Batch Prompt Generators ──────────────────────────────
+
+def _generate_batch_inputs(
+    non_spec_items: List[Dict],
+    spec_items: List[Dict],
+    relationships: Dict,
+    global_context: str,
+    project_name: str,
+) -> List[Dict[str, Any]]:
+    """生成分批输入
+
+    Args:
+        non_spec_items: 非规范文档 items
+        spec_items: 规范文档 items
+        relationships: 调用关系
+        global_context: 全局上下文
+        project_name: 项目名
+
+    Returns:
+        批次输入列表
+    """
+    batches = []
+
+    # Split non-spec items by token budget
+    def get_item_size(item: Dict) -> int:
+        size = 1000  # template overhead
+        size += len(item.get("content", ""))
+        for sf in item.get("support_files", []):
+            if sf.get("type") in (".py", ".sh"):
+                size += 500  # summary mode
+            elif sf.get("size", 0) < 50 * 1024:
+                size += sf.get("size", 0)
+            else:
+                size += 10000
+        return size
+
+    fixed_overhead = estimate_token_size(global_context) * 4 + 5000  # template + tool use guide
+
+    non_spec_batches = split_items_by_tokens(
+        items=non_spec_items,
+        get_size_fn=get_item_size,
+        budget=BATCH_TOKEN_BUDGET * 4,  # chars
+        fixed_overhead=fixed_overhead,
+    )
+
+    # Add spec items as last batch (or separate batch)
+    if spec_items:
+        non_spec_batches.append(spec_items)
+
+    total_batches = len(non_spec_batches)
+
+    for idx, batch in enumerate(non_spec_batches):
+        is_spec_batch = all(i.get("type") == "spec_doc" for i in batch)
+        prompt = _build_batch_prompt(batch, relationships, global_context, project_name, idx, total_batches, is_spec_batch)
+        batches.append({
+            "batch_index": idx,
+            "total_batches": total_batches,
+            "items": batch,
+            "prompt": prompt,
+            "is_spec_batch": is_spec_batch,
+        })
+
+    return batches
+
+
+def _build_batch_prompt(
+    batch_items: List[Dict],
+    relationships: Dict,
+    global_context: str,
+    project_name: str,
+    batch_idx: int,
+    total_batches: int,
+    is_spec_batch: bool,
+) -> str:
+    """构建单个 batch prompt"""
+    from evaluator.skills.ai_analyzer.ai_data_extractor import build_global_context
+
+    # Build batch-specific global context
+    batch_context = build_global_context(
+        [i for i in []],  # Full item list not needed here
+        relationships,
+        batch_items,
+        project_name,
+    )
+
+    # Build item capsules
+    capsules = []
+    for item in batch_items:
+        capsule = _build_item_capsule(item)
+        capsules.append(capsule)
+
+    items_text = "\n\n".join(capsules)
+
+    if is_spec_batch:
+        output_format = _spec_doc_output_format()
+    else:
+        output_format = _normal_item_output_format()
+
+    # Tool list for tool use
+    tool_guide = _tool_use_guide()
+
+    return f"""# AI 工程化分析 - Batch {batch_idx + 1}/{total_batches}
+
+项目：{project_name}
+
+## 全局上下文
+
+{batch_context}
+
+## 当前批次对象
+
+{items_text}
+
+## 输出要求
+
+{output_format}
+
+## 可用工具与使用策略
+
+{tool_guide}
+"""
+
+
+def _build_item_capsule(item: Dict) -> str:
+    """构建单个 item 的分析 capsule"""
+    parts = [
+        f"### {item['name']}",
+        f"- 类型: {item.get('type', 'unknown')}",
+        f"- 路径: {item.get('path', 'N/A')}",
+        f"- 描述: {item.get('description', 'N/A')}",
+    ]
+
+    if item.get("tools"):
+        parts.append(f"- Tools: {', '.join(item['tools'])}")
+
+    support_files = item.get("support_files", [])
+    if support_files:
+        parts.append(f"- 支撑文件({len(support_files)}): {', '.join(sf['name'] for sf in support_files)}")
+
+    parts.append("- 内容:")
+    content = item.get("content", "")
+    if content:
+        parts.append(f"```\n{content}\n```")
+
+    # Support file details (summary mode for code, full for small configs)
+    if support_files:
+        sf_parts = []
+        for sf in support_files:
+            if sf.get("type") in (".py", ".sh", ".ps1", ".bat", ".groovy"):
+                # Summary: functions + imports + preview
+                funcs = sf.get("functions", [])
+                imports = sf.get("imports", [])
+                sf_text = f"**{sf['name']}** ({sf.get('size', 0)} bytes)"
+                if funcs:
+                    sf_text += f"\n  函数: {', '.join(funcs[:20])}"
+                if imports:
+                    sf_text += f"\n  Imports: {', '.join(imports[:20])}"
+                sf_parts.append(sf_text)
+            elif sf.get("size", 0) < 50 * 1024:
+                # Small config: full content
+                try:
+                    sf_content = Path(sf["path"]).read_text(encoding="utf-8", errors="ignore")
+                    sf_parts.append(f"**{sf['name']}** ({sf.get('size', 0)} bytes):\n```\n{sf_content}\n```")
+                except Exception:
+                    sf_parts.append(f"**{sf['name']}** ({sf.get('size', 0)} bytes): [读取失败]")
+            else:
+                # Large config: preview
+                try:
+                    sf_content = Path(sf["path"]).read_text(encoding="utf-8", errors="ignore")[:10000]
+                    sf_parts.append(f"**{sf['name']}** ({sf.get('size', 0)} bytes, 截断):\n```\n{sf_content}\n...```")
+                except Exception:
+                    sf_parts.append(f"**{sf['name']}** ({sf.get('size', 0)} bytes): [读取失败]")
+
+        if sf_parts:
+            parts.append("- 支撑文件内容:")
+            parts.extend(sf_parts)
+
+    return "\n".join(parts)
+
+
+def _normal_item_output_format() -> str:
+    """普通 item 的输出格式"""
+    return """### 对于普通 item（agent/skill/config），输出以下结构：
+
+## {item_name}
+
+### 职责
+[一句话描述该 item 的核心职责，不超过 50 字]
+
+### 边界
+[一句话描述该 item 不负责什么，不超过 50 字]
+
+### 详细分析
+[多段落深入分析，可包含：
+- 实现机制与设计意图
+- 配置解读
+- 与其他 item 的交互细节
+- 工程质量观察
+- 潜在风险或改进空间
+不限篇幅，按实际分析深度输出]
+
+### 调用关系
+- **调用**：[列出该 item 调用的其他 item，如无则写"无"]
+- **被调用**：[列出调用该 item 的其他 item，如无则写"无"]
+
+### 问题点（强制分级）
+[如无问题，写"无明显问题"；如有问题，逐条列出并标注严重性]
+- **[Critical]** 问题1：[影响功能正确性或安全性的问题]
+- **[Major]** 问题2：[影响可维护性或一致性的问题]
+- **[Minor]** 问题3：[影响可读性或规范性的问题]
+
+严重性分级标准：
+- Critical：影响功能正确性或安全性（如供应链风险、悬空引用）
+- Major：影响可维护性或一致性（如重复定义、文档过时）
+- Minor：影响可读性或规范性（如命名不一致、注释缺失）
+
+### 证据
+- `.claude/skills/pr-review/SKILL.md:42` [关键片段或说明]
+
+证据格式要求：
+- 文件路径必须是相对于项目根目录的相对路径
+- 行号不强制（可以给出，但不强制要求）
+
+---
+
+重要：
+1. 每个 item 必须包含对应的所有章节
+2. "职责"和"边界"必须是一句话，不要展开
+3. "详细分析"不限篇幅，按实际深度输出
+4. "问题点"如果没有，明确写"无明显问题"
+5. "证据"必须包含具体路径
+6. 不分析未出现在当前批次的对象"""
+
+
+def _spec_doc_output_format() -> str:
+    """规范文档的输出格式"""
+    return """### 对于规范文档（spec_doc 类型），输出以下结构：
+
+## {spec_doc_name}（规范文档）
+
+### 职责与适用范围
+[这份文档的目标受众和适用范围]
+
+### 架构设计约束
+[描述的系统架构和设计原则]
+
+### 工作流约束
+[描述的开发流程和操作规范]
+
+### 质量门禁
+[描述的质量标准和检查点]
+
+### 与实际 items 的一致性
+[规范文档的要求与实际 agent/skill 实现是否一致？有哪些偏差？]
+
+重要：
+1. 每个 item 必须包含对应的所有章节
+2. "与实际 items 的一致性"是最有价值的部分
+3. 证据必须包含具体路径"""
+
+
+def _tool_use_guide() -> str:
+    """Tool Use 使用指南"""
+    return """你可以调用以下工具获取信息，但请遵循"按需查询、避免冗余"原则。
+
+### 可用工具（5 个）
+
+1. **list_items(item_type)** - 列出所有 AI items（skill/agent/rule/command）
+2. **list_files(dir_path, recursive)** - 列出目录下文件的元信息
+3. **read_file(path, start_line, end_line, max_chars)** - 读取文件原始文本
+4. **search_keyword(keyword, scope, context_lines)** - 搜索关键词
+5. **get_relationships(item_name)** - 获取预提取的调用关系
+
+### 推荐的分析流程
+
+对每个 item：
+1. 先调用 `read_file` 和 `get_relationships` 获取基本信息
+2. 如果基本信息足够，直接输出分析
+3. 如果需要更多信息，按需调用其他 tools
+
+### Tool Call 约束
+
+1. **每个 item 最多 20 次 tool call**
+2. **优先使用批量查询**
+3. **避免重复查询**
+4. **目标驱动，不要无目的探索"""
+
+
+def _get_isolated_items(items: List[Dict], relationships: Dict) -> List[str]:
+    """获取孤立 items（无任何调用关系）"""
+    connected = set()
+    for pair in relationships.get("all_pairs", []):
+        connected.add(pair["from"])
+        connected.add(pair["to"])
+    all_names = {i["name"] for i in items}
+    return sorted(all_names - connected)

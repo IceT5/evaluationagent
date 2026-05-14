@@ -192,6 +192,46 @@ class EvaluatorState(TypedDict, total=False):
     llm: Optional[Any]
     llm_config: Dict[str, Any]
 
+    # ========== AI 分析 ==========
+    ai_data: Optional[Dict]
+    ai_data_path: Optional[str]
+    ai_item_count: int
+    ai_strategy: Optional[str]
+    ai_global_context: Optional[str]
+    ai_main_rounds: List[str]
+    ai_main_system_prompt: str
+    ai_batch_files: List[str]
+    ai_prompt_strategy: str
+    ai_llm_responses: List[Dict[str, Any]]
+    ai_rounds_data: Optional[Dict[str, Any]]
+    ai_batch_outputs_data: Optional[Dict[str, Any]]
+    ai_batch_input_context: Optional[Dict[str, Any]]
+    ai_assembled_data: Optional[Dict[str, Any]]
+    ai_item_summary_cards: Optional[List[Dict[str, Any]]]
+    ai_domain_mapping_data: Optional[Dict[str, Any]]
+    ai_organized_domain_details: Optional[Dict[str, Any]]
+    ai_validation_result: Optional[Dict[str, Any]]
+    ai_contract_check_result: Optional[Dict[str, Any]]
+    ai_retry_result: Optional[Dict[str, Any]]
+    ai_failure_data: Optional[Dict[str, Any]]
+    ai_report_contract: Optional[Dict[str, Any]]
+    ai_analysis_summary: Optional[Dict]
+    ai_report_md: Optional[str]
+    ai_report_html: Optional[str]
+    ai_retry_count: int
+    ai_retry_hint: Optional[Dict[str, Any]]
+    ai_tool_quota_per_item: int
+    ai_quality_check_result: Optional[Dict]
+    ai_structural_features: Optional[Dict]
+
+    # ========== 主图协调 ==========
+    analysis_type: Optional[str]  # "cicd" | "ai" | "both"，由 finalize 节点设置
+    overall_status: Optional[Dict[str, Any]]  # finalize 节点产出
+
+    # ========== 触发控制 ==========
+    run_cicd: bool  # 是否运行 CICD 子图，默认 True
+    run_ai: bool    # 是否运行 AI 子图，默认 True
+
 
 # === 向后兼容别名 ===
 # 保留旧的字段名作为别名，便于逐步迁移

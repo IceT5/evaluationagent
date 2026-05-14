@@ -1,0 +1,589 @@
+"""AI LLM 调用 Agent - 执行 3 轮 main + batch 并发分析
+
+核心 Agent，负责：
+1. 3 轮 main rounds（概览 + 域划分 + JSON 域结构）- 连续多轮对话
+2. Batch 并发分析 - 支持 Tool Use
+3. 提取 ai_domain_mapping_data（JSON 域结构）
+"""
+import json
+import re
+from typing import Any, Dict, List, Optional
+
+from evaluator.agents.base_agent import BaseAgent, AgentMeta
+from evaluator.utils.concurrency import parallel_execute
+
+try:
+    from evaluator.core.interrupt import interrupt_controller, InterruptException
+    HAS_INTERRUPT = True
+except ImportError:
+    HAS_INTERRUPT = False
+
+    class _DummyInterrupt:
+        def check(self):
+            pass
+    interrupt_controller = _DummyInterrupt()
+
+
+class SimpleToolUseMonitor:
+    """Tool Use 监控器：配额限制 + 重复检测"""
+
+    def __init__(self, total_items: int, max_per_item: int = 20):
+        self.max_per_item = max_per_item
+        self.max_total = total_items * 30
+        self.item_call_count: Dict[str, int] = {}
+        self.total_calls = 0
+        self.call_history: List[Dict] = []
+
+    def check_before_call(self, item_name: str, tool_name: str, args: Dict) -> tuple:
+        count = self.item_call_count.get(item_name, 0)
+        if count >= self.max_per_item:
+            return False, f"{item_name} 已达配额上限 ({self.max_per_item} 次)"
+        if self.total_calls >= self.max_total:
+            return False, f"整个 batch 已达配额上限 ({self.max_total} 次)"
+        sig = (item_name, tool_name, json.dumps(args, sort_keys=True))
+        for h in self.call_history:
+            if h["signature"] == sig:
+                return False, "重复查询", h.get("result")
+        return True, ""
+
+    def record_call(self, item_name: str, tool_name: str, args: Dict, result: Any):
+        self.item_call_count[item_name] = self.item_call_count.get(item_name, 0) + 1
+        self.total_calls += 1
+        self.call_history.append({
+            "item": item_name,
+            "tool": tool_name,
+            "args": args,
+            "signature": (item_name, tool_name, json.dumps(args, sort_keys=True)),
+            "result": result,
+        })
+
+    def get_stats(self) -> Dict:
+        return {
+            "total_calls": self.total_calls,
+            "items_analyzed": len(self.item_call_count),
+            "avg_calls_per_item": sum(self.item_call_count.values()) / len(self.item_call_count) if self.item_call_count else 0,
+        }
+
+
+# Tool definitions for batch analysis
+TOOL_DEFINITIONS = [
+    {
+        "name": "list_items",
+        "description": "列出项目中所有 AI 相关 items。可选过滤类型: skill/agent/rule/command。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "item_type": {"type": "string", "description": "skill/agent/rule/command 或 null(全部)"},
+            },
+        },
+    },
+    {
+        "name": "list_files",
+        "description": "列出目录下的文件元信息（不读内容）。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "dir_path": {"type": "string", "description": "相对于项目根目录的目录路径"},
+                "recursive": {"type": "boolean", "description": "是否递归"},
+            },
+            "required": ["dir_path"],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": "读取文件原始文本。支持分段读取。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "相对于项目根目录的路径"},
+                "start_line": {"type": "integer", "description": "起始行(1-indexed)"},
+                "end_line": {"type": "integer", "description": "结束行(含)"},
+                "max_chars": {"type": "integer", "description": "最大返回字符数"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "search_keyword",
+        "description": "在项目中搜索关键词。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "搜索关键词"},
+                "scope": {"type": "string", "description": "all/ai_items/item:{name}"},
+                "context_lines": {"type": "integer", "description": "上下文行数"},
+            },
+            "required": ["keyword"],
+        },
+    },
+    {
+        "name": "get_relationships",
+        "description": "获取预提取的调用关系。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "item_name": {"type": "string", "description": "item 名称，null 返回全部"},
+            },
+        },
+    },
+]
+
+
+class AILLMInvocationAgent(BaseAgent):
+    """AI LLM 调用 Agent
+
+    职责：执行 3 轮 main rounds + batch 并发分析
+    输入：ai_main_rounds, ai_batch_inputs, llm
+    输出：ai_llm_responses, ai_rounds_data, ai_batch_outputs_data, ai_domain_mapping_data
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="AILLMInvocationAgent",
+            description="执行 AI 分析的 LLM 调用（多轮 + batch + tool use）",
+            category="analysis",
+            inputs=["ai_main_rounds", "ai_batch_inputs", "llm"],
+            outputs=["ai_llm_responses", "ai_domain_mapping_data"],
+            dependencies=["AIAnalysisPlanningAgent"],
+        )
+
+    def __init__(self, llm: Optional[Any] = None):
+        super().__init__()
+        self.llm = llm
+        self._tool_cache: Dict[str, Any] = {}
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        strategy = state.get("ai_strategy", "skip")
+        if strategy == "skip":
+            return {**state, "ai_llm_responses": []}
+
+        llm = state.get("llm") or self.llm
+        if not llm:
+            return {
+                **state,
+                "errors": state.get("errors", []) + ["AIInvoke: LLM 客户端未初始化"],
+            }
+
+        # Clear tool cache on first attempt
+        if state.get("ai_retry_count", 0) == 0:
+            self._tool_cache = {}
+
+        retry_hint = state.get("ai_retry_hint")
+        quota_per_item = state.get("ai_tool_quota_per_item", 20)
+
+        # Step 1: Execute 3 main rounds (continuous conversation)
+        main_rounds = state.get("ai_main_rounds", [])
+        system_prompt = state.get("ai_main_system_prompt", "")
+        rounds_data = self._execute_main_rounds(llm, main_rounds, system_prompt, retry_hint)
+
+        # Extract domain_mapping_data from Round 2
+        domain_mapping_data = self._extract_domain_json(rounds_data)
+
+        # Step 2: Execute batch analysis (parallel)
+        batch_inputs = state.get("ai_batch_inputs", [])
+        ai_data = state.get("ai_data", {})
+        project_path = state.get("project_path", ".")
+
+        batch_outputs = self._execute_batches(
+            llm, batch_inputs, ai_data, project_path,
+            quota_per_item, retry_hint,
+        )
+
+        return {
+            **state,
+            "ai_llm_responses": rounds_data.get("responses", []) + batch_outputs.get("responses", []),
+            "ai_rounds_data": rounds_data,
+            "ai_batch_outputs_data": batch_outputs,
+            "ai_domain_mapping_data": domain_mapping_data,
+        }
+
+    def _execute_main_rounds(
+        self, llm: Any, rounds: List[str], system_prompt: str, retry_hint: Optional[Dict]
+    ) -> Dict[str, Any]:
+        """执行 3 轮 main rounds（连续多轮对话）"""
+        conversation = []
+        responses = []
+        parsed_artifacts = []
+
+        for idx, round_prompt in enumerate(rounds):
+            if HAS_INTERRUPT:
+                interrupt_controller.check()
+
+            messages = [{"role": "system", "content": system_prompt}]
+            # Add retry hint if present
+            if retry_hint and idx == 0:
+                hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+                for issue in retry_hint.get("previous_issues", [])[:5]:
+                    hint_text += f"- {issue}\n"
+                messages.append({"role": "user", "content": round_prompt + hint_text})
+            else:
+                messages.append({"role": "user", "content": round_prompt})
+
+            # Add conversation history
+            for msg in conversation:
+                messages.append(msg)
+
+            try:
+                response = self._call_llm(llm, messages)
+                conversation.append({"role": "user", "content": round_prompt})
+                conversation.append({"role": "assistant", "content": response})
+
+                responses.append({
+                    "round_id": f"round_{idx}",
+                    "success": True,
+                    "response": response,
+                    "index": idx,
+                })
+                parsed_artifacts.append({
+                    "round_id": f"round_{idx}",
+                    "response": response,
+                })
+
+                print(f"  [AIInvoke] Round {idx} 完成 ({len(response)} chars)")
+            except Exception as e:
+                print(f"  [AIInvoke] Round {idx} 失败: {e}")
+                responses.append({
+                    "round_id": f"round_{idx}",
+                    "success": False,
+                    "error": str(e),
+                    "index": idx,
+                })
+
+        return {
+            "rounds": parsed_artifacts,
+            "responses": responses,
+            "diagnostics": [],
+        }
+
+    def _execute_batches(
+        self, llm: Any, batch_inputs: List[Dict], ai_data: Dict,
+        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+    ) -> Dict[str, Any]:
+        """执行 batch 分析（并发）"""
+        if not batch_inputs:
+            return {"batches": [], "responses": [], "diagnostics": []}
+
+        def _run_batch(batch_input: Dict) -> Dict:
+            return self._run_single_batch(
+                llm, batch_input, ai_data, project_path, quota_per_item, retry_hint
+            )
+
+        # Parallel execution
+        tasks = [lambda bi=bi: _run_batch(bi) for bi in batch_inputs]
+        results = parallel_execute(tasks, max_concurrent=4)
+
+        all_responses = []
+        batches = []
+        for i, result in enumerate(results):
+            batch_data = {
+                "batch_id": f"batch_{i}",
+                "batch_index": batch_inputs[i].get("batch_index", i),
+                "success": result.get("success", False),
+                "response": result.get("response", ""),
+                "tool_stats": result.get("tool_stats", {}),
+            }
+            batches.append(batch_data)
+            all_responses.append({
+                "batch_id": f"batch_{i}",
+                "success": result.get("success", False),
+                "response": result.get("response", ""),
+                "prompt_path": batch_inputs[i].get("prompt", "")[:100],
+                "index": i,
+            })
+            status = "完成" if result.get("success") else "失败"
+            print(f"  [AIInvoke] Batch {i+1}/{len(batch_inputs)} {status}")
+
+        return {
+            "batches": batches,
+            "responses": all_responses,
+            "diagnostics": [],
+        }
+
+    def _run_single_batch(
+        self, llm: Any, batch_input: Dict, ai_data: Dict,
+        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+    ) -> Dict:
+        """执行单个 batch（含 Tool Use）"""
+        prompt = batch_input.get("prompt", "")
+        items_in_batch = batch_input.get("items", [])
+        total_items = len(items_in_batch)
+
+        # Build tool execution context
+        tool_ctx = {
+            "ai_data": ai_data,
+            "project_path": project_path,
+            "cache": self._tool_cache,
+        }
+        monitor = SimpleToolUseMonitor(total_items, max_per_item=quota_per_item)
+
+        # Add retry hint to prompt
+        if retry_hint:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+            prompt = prompt + hint_text
+
+        try:
+            response = self._call_llm_with_tools(
+                llm, prompt, tool_ctx, monitor, max_rounds=10
+            )
+            return {
+                "success": True,
+                "response": response,
+                "tool_stats": monitor.get_stats(),
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "response": "",
+                "error": str(e),
+                "tool_stats": monitor.get_stats(),
+            }
+
+    def _call_llm(self, llm: Any, messages: List[Dict]) -> str:
+        """调用 LLM"""
+        if hasattr(llm, "chat"):
+            # Simple chat interface
+            last_msg = messages[-1]["content"]
+            return llm.chat(last_msg, system_prompt=messages[0]["content"] if messages else "")
+        elif hasattr(llm, "invoke"):
+            response = llm.invoke(messages)
+            if hasattr(response, "content"):
+                return response.content
+            return str(response)
+        else:
+            raise RuntimeError("不支持的 LLM 接口")
+
+    def _call_llm_with_tools(
+        self, llm: Any, prompt: str, tool_ctx: Dict, monitor: SimpleToolUseMonitor,
+        max_rounds: int = 10,
+    ) -> str:
+        """调用 LLM 并处理 Tool Use 循环"""
+        messages = [{"role": "user", "content": prompt}]
+
+        for round_idx in range(max_rounds):
+            if HAS_INTERRUPT:
+                interrupt_controller.check()
+
+            try:
+                if hasattr(llm, "invoke_with_tools"):
+                    response = llm.invoke_with_tools(
+                        messages=messages,
+                        tools=TOOL_DEFINITIONS,
+                    )
+                elif hasattr(llm, "chat_with_tools"):
+                    response = llm.chat_with_tools(
+                        messages[-1]["content"],
+                        tools=TOOL_DEFINITIONS,
+                    )
+                else:
+                    # Fallback: no tool use
+                    response_text = self._call_llm(llm, messages)
+                    return response_text
+            except Exception as e:
+                # If tool use fails, fall back to simple call
+                print(f"  [AIInvoke] Tool use 调用失败，降级为普通调用: {e}")
+                return self._call_llm(llm, messages)
+
+            # Process response
+            if isinstance(response, dict):
+                content = response.get("content", "")
+                tool_calls = response.get("tool_calls", [])
+            elif hasattr(response, "content"):
+                content = response.content if isinstance(response.content, str) else str(response.content)
+                tool_calls = getattr(response, "tool_calls", [])
+            else:
+                return str(response)
+
+            if not tool_calls:
+                # No more tool calls, return content
+                messages.append({"role": "assistant", "content": content})
+                return content
+
+            # Process tool calls
+            messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            tool_results = []
+
+            for tc in tool_calls:
+                if isinstance(tc, dict):
+                    tool_name = tc.get("name", "")
+                    tool_args = tc.get("arguments", {}) or tc.get("input", {})
+                else:
+                    tool_name = getattr(tc, "name", "")
+                    tool_args = getattr(tc, "arguments", {}) or getattr(tc, "input", {})
+
+                # Determine item context
+                item_name = tool_args.get("item_name", "unknown")
+                allowed, reason = monitor.check_before_call(item_name, tool_name, tool_args)
+                if not allowed:
+                    if len(reason) == 3 and isinstance(reason, tuple):
+                        _, _, cached = reason
+                        result = cached
+                    else:
+                        result = {"error": "QUOTA_EXCEEDED", "message": reason}
+                else:
+                    result = self._execute_tool(tool_name, tool_args, tool_ctx)
+                    monitor.record_call(item_name, tool_name, tool_args, result)
+
+                tool_results.append({
+                    "tool_call_id": tc.get("id", "") if isinstance(tc, dict) else getattr(tc, "id", ""),
+                    "result": json.dumps(result, ensure_ascii=False, default=str),
+                })
+
+            # Add tool results to messages
+            for tr in tool_results:
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tr["tool_call_id"],
+                    "content": tr["result"],
+                })
+
+        # Max rounds reached, return last content
+        return content if "content" in dir() else ""
+
+    def _execute_tool(self, tool_name: str, args: Dict, ctx: Dict) -> Dict:
+        """执行单个 tool 调用"""
+        ai_data = ctx.get("ai_data", {})
+        project_path = ctx.get("project_path", ".")
+        cache = ctx.get("cache", {})
+
+        cache_key = f"{tool_name}:{json.dumps(args, sort_keys=True)}"
+        if cache_key in cache:
+            return cache[cache_key]
+
+        from pathlib import Path as PPath
+
+        try:
+            if tool_name == "list_items":
+                items = ai_data.get("items", [])
+                item_type = args.get("item_type")
+                if item_type:
+                    items = [i for i in items if item_type in i.get("type", "")]
+                result = [{"name": i["name"], "type": i.get("type"), "path": i.get("path")} for i in items]
+
+            elif tool_name == "list_files":
+                dir_path = args.get("dir_path", "")
+                recursive = args.get("recursive", False)
+                target = PPath(project_path) / dir_path
+                if not target.exists():
+                    result = {"error": "directory_not_found", "path": dir_path}
+                else:
+                    pattern = "**/*" if recursive else "*"
+                    files = []
+                    for f in sorted(target.glob(pattern)):
+                        if f.is_file():
+                            files.append({
+                                "path": str(f.relative_to(PPath(project_path)).as_posix()),
+                                "name": f.name,
+                                "type": f.suffix,
+                                "size": f.stat().st_size,
+                            })
+                    result = files
+
+            elif tool_name == "read_file":
+                path = args.get("path", "")
+                start_line = args.get("start_line", 1)
+                end_line = args.get("end_line")
+                max_chars = args.get("max_chars", 10000)
+                target = PPath(project_path) / path
+                if not target.exists():
+                    result = {"error": "file_not_found", "path": path}
+                else:
+                    content = target.read_text(encoding="utf-8", errors="ignore")
+                    lines = content.split("\n")
+                    total_lines = len(lines)
+                    start = max(0, start_line - 1)
+                    end = end_line or total_lines
+                    selected = "\n".join(lines[start:end])
+                    if len(selected) > max_chars:
+                        selected = selected[:max_chars]
+                    result = {
+                        "content": selected,
+                        "start_line": start_line,
+                        "end_line": min(end, total_lines),
+                        "total_lines": total_lines,
+                        "truncated": len(selected) >= max_chars,
+                    }
+
+            elif tool_name == "search_keyword":
+                keyword = args.get("keyword", "")
+                scope = args.get("scope", "all")
+                context_lines = args.get("context_lines", 3)
+                results = []
+                search_root = PPath(project_path)
+                if scope.startswith("item:"):
+                    item_name = scope[5:]
+                    items_list = ai_data.get("items", [])
+                    item = next((i for i in items_list if i["name"] == item_name), None)
+                    if item:
+                        search_root = PPath(project_path) / PPath(item["path"]).parent
+                for f in sorted(search_root.rglob("*")):
+                    if not f.is_file():
+                        continue
+                    try:
+                        for line_no, line in enumerate(f.read_text(encoding="utf-8", errors="ignore").split("\n"), 1):
+                            if keyword.lower() in line.lower():
+                                results.append({
+                                    "file": str(f.relative_to(PPath(project_path)).as_posix()),
+                                    "line": line_no,
+                                    "match": line.strip(),
+                                })
+                                if len(results) >= 50:
+                                    break
+                    except Exception:
+                        continue
+                    if len(results) >= 50:
+                        break
+                result = results[:50]
+
+            elif tool_name == "get_relationships":
+                item_name = args.get("item_name")
+                rels = ai_data.get("relationships", {})
+                if item_name:
+                    outgoing = []
+                    incoming = []
+                    for pair in rels.get("all_pairs", []):
+                        if pair["from"] == item_name:
+                            outgoing.append(pair)
+                        if pair["to"] == item_name:
+                            incoming.append(pair)
+                    result = {"outgoing": outgoing, "incoming": incoming}
+                else:
+                    result = rels
+            else:
+                result = {"error": f"unknown_tool: {tool_name}"}
+
+        except Exception as e:
+            result = {"error": str(e)}
+
+        cache[cache_key] = result
+        return result
+
+    def _extract_domain_json(self, rounds_data: Dict) -> Optional[Dict]:
+        """从 Round 2 响应中提取 domain mapping JSON"""
+        for round_item in rounds_data.get("rounds", []):
+            response = round_item.get("response", "")
+            # Try AI_DOMAIN_JSON marker
+            match = re.search(
+                r"<!--\s*AI_DOMAIN_JSON\s*(.*?)\s*AI_DOMAIN_JSON\s*-->",
+                response,
+                re.DOTALL,
+            )
+            if match:
+                try:
+                    return json.loads(match.group(1).strip())
+                except json.JSONDecodeError:
+                    pass
+
+            # Fallback: try ```json block
+            json_match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
+            if json_match:
+                try:
+                    parsed = json.loads(json_match.group(1).strip())
+                    if "domains" in parsed:
+                        return parsed
+                except json.JSONDecodeError:
+                    pass
+
+        return None

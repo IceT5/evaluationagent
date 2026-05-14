@@ -11,6 +11,7 @@ import re
 import math
 from pathlib import Path
 from typing import Dict, List, Any, Optional
+from evaluator.utils.prompt_utils import split_items_by_tokens
 
 
 def parse_llm_response(llm_response: str) -> str:
@@ -873,50 +874,34 @@ def _split_workflows_by_tokens(
     global_context: str
 ) -> List[List[str]]:
     """按 token 大小动态分批 workflow
-    
+
     原则：同一个 workflow 不截断
-    
+
     Args:
         raw_data: CI/CD 数据
         config: 配置对象
         global_context: 全局上下文
-    
+
     Returns:
         分批后的 workflow 名称列表
     """
     workflows = raw_data.get("workflows", {})
     workflow_names = list(workflows.keys())
     scripts = raw_data.get("scripts", [])
-    
+
     max_batch_tokens = int(config.llm_max_tokens * config.max_batch_prompt_ratio)
-    
-    # 计算固定开销
-    fixed_size = len(global_context) + 2000  # global_context + prompt 模板
-    other_batch_size = 20 * 100  # 其他批次简要
-    
-    batches = []
-    current_batch = []
-    current_size = fixed_size + other_batch_size
-    
-    for wf_name in workflow_names:
-        # 计算该 workflow 的详细信息大小
-        wf_size = _calculate_workflow_detail_size(wf_name, workflows[wf_name], scripts, raw_data)
-        
-        # 检查是否需要新开批次
-        if current_size + wf_size > max_batch_tokens and current_batch:
-            # 当前批次已满，开始新批次
-            batches.append(current_batch)
-            current_batch = []
-            current_size = fixed_size + other_batch_size
-        
-        # 添加到当前批次
-        current_batch.append(wf_name)
-        current_size += wf_size
-    
-    # 添加最后一个批次
-    if current_batch:
-        batches.append(current_batch)
-    
+    fixed_overhead = len(global_context) + 2000 + 20 * 100
+
+    def get_wf_size(wf_name: str) -> int:
+        return _calculate_workflow_detail_size(wf_name, workflows[wf_name], scripts, raw_data)
+
+    batches = split_items_by_tokens(
+        items=workflow_names,
+        get_size_fn=get_wf_size,
+        budget=max_batch_tokens,
+        fixed_overhead=fixed_overhead,
+    )
+
     return batches
 
 

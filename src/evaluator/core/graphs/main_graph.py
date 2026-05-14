@@ -33,6 +33,11 @@ from evaluator.core.routes import (
     route_after_reviewer,
     route_after_report_fix,
     route_after_handler,
+    finalize_node,
+    route_after_finalize,
+    route_after_reviewer_v2,
+    prepare_ai_retry,
+    prepare_cicd_retry,
 )
 
 
@@ -136,6 +141,7 @@ def create_main_graph(
         ErrorHandlerAgent,
         StateValidationAgent,
     )
+    from evaluator.agents.ai_agent import AIAgent
     from evaluator.agents.handlers import (
         ListHandlerAgent,
         InfoHandlerAgent,
@@ -166,6 +172,7 @@ def create_main_graph(
         "input": InputAgent(),
         "loader": LoaderAgent(storage_manager=storage),
         "cicd": CICDAgent(llm=llm),
+        "ai": AIAgent(llm=llm),
         "reviewer": ReviewerAgent(llm=llm),
         "report_fix_apply": ReportFixApplyAgent(llm=llm),
         "reporter": ReporterAgent(storage_manager=storage),
@@ -205,6 +212,21 @@ def create_main_graph(
         workflow.add_node("cicd", cicd_orchestrator.graph)
     else:
         workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
+
+    # AI 节点：嵌入 AI 子图
+    ai_agent = agents["ai"]
+    ai_orchestrator = ai_agent._get_orchestrator()
+    if ai_orchestrator and ai_orchestrator.graph:
+        workflow.add_node("ai", ai_orchestrator.graph)
+    else:
+        workflow.add_node("ai", _create_node(ai_agent, studio_mode=studio_mode))
+
+    # Finalize 汇聚节点
+    workflow.add_node("finalize", finalize_node)
+
+    # AI retry 准备节点
+    workflow.add_node("ai_retry_prep", prepare_ai_retry)
+
     workflow.add_node("reviewer", _create_node(agents["reviewer"], studio_mode=studio_mode))
     workflow.add_node("report_fix_apply", _create_node(agents["report_fix_apply"], studio_mode=studio_mode))
     workflow.add_node("reporter", _create_reporter_node(agents["reporter"], studio_mode=studio_mode))
@@ -248,13 +270,13 @@ def create_main_graph(
     workflow.add_conditional_edges(
         "loader",
         route_after_loader,
-        {"cicd": "cicd", "skip": "validate", "error_handler": "error_handler", "orchestrator": "orchestrator"}
+        {"cicd": "cicd", "ai": "ai", "finalize": "finalize", "skip": "validate", "error_handler": "error_handler", "orchestrator": "orchestrator"}
     )
     
     workflow.add_conditional_edges(
         "cicd",
         route_after_cicd,
-        {"reviewer": "reviewer", "skip": "validate", "error_handler": "error_handler", "cicd": "cicd", "orchestrator": "orchestrator"}
+        {"reviewer": "finalize", "skip": "finalize", "error_handler": "error_handler", "cicd": "cicd", "orchestrator": "orchestrator"}
     )
     
     workflow.add_conditional_edges(
@@ -262,6 +284,19 @@ def create_main_graph(
         route_after_reviewer,
         {"report_fix_apply": "report_fix_apply", "reporter": "reporter", "cicd": "cicd", "orchestrator": "orchestrator"}
     )
+
+    # AI 子图完成后 → finalize
+    workflow.add_edge("ai", "finalize")
+
+    # Finalize → reviewer 或 error_handler
+    workflow.add_conditional_edges(
+        "finalize",
+        route_after_finalize,
+        {"reviewer": "reviewer", "error_handler": "error_handler"}
+    )
+
+    # AI retry 路径
+    workflow.add_edge("ai_retry_prep", "ai")
     
     workflow.add_conditional_edges(
         "report_fix_apply",

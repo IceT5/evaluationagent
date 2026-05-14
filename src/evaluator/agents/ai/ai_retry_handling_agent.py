@@ -1,0 +1,97 @@
+"""AI 重试处理 Agent - 处理 AI 子图内部重试决策"""
+from typing import Any, Dict, Optional
+
+from evaluator.agents.base_agent import BaseAgent, AgentMeta
+
+
+class AIRetryHandlingAgent(BaseAgent):
+    """AI 重试处理 Agent
+
+    职责：根据质量检查结果决定是否重试
+    输入：ai_quality_check_result, ai_batch_input_context, ai_retry_count
+    输出：ai_retry_result
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="AIRetryHandlingAgent",
+            description="处理 AI 子图内部重试决策",
+            category="analysis",
+            inputs=["ai_quality_check_result", "ai_retry_count"],
+            outputs=["ai_retry_result"],
+            dependencies=["AIQualityCheckAgent"],
+        )
+
+    def __init__(self, llm: Optional[Any] = None):
+        super().__init__()
+        self.llm = llm
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        quality_result = state.get("ai_quality_check_result") or {}
+        batch_ctx = state.get("ai_batch_input_context") or {}
+        retry_count = state.get("ai_retry_count", 0)
+        max_retries = 2  # Max 2 retries (3 attempts total)
+
+        requested = False
+        trigger_source = ""
+        retry_reason = ""
+        issues = []
+
+        # Check quality
+        if quality_result.get("needs_retry"):
+            requested = True
+            trigger_source = "quality_check"
+            cov = quality_result.get("coverage", {})
+            sec = quality_result.get("sections", {})
+            if not cov.get("passed", True):
+                issues.append(f"item 覆盖率 {cov.get('coverage', 0):.0%} < 80%")
+            if not sec.get("passed", True):
+                issues.append(f"章节完整性不足 ({sec.get('incomplete_ratio', 0):.0%})")
+            retry_reason = "; ".join(issues) or "quality_check_failed"
+
+        # Check batch input context
+        elif batch_ctx.get("context_status") == "incomplete":
+            requested = True
+            trigger_source = "batch_input_incomplete"
+            batch_issues = batch_ctx.get("issues", [])
+            retry_reason = "; ".join(batch_issues) or "batch_input_incomplete"
+
+        # Calculate exhausted
+        attempt_count = retry_count + 1 if requested else retry_count
+        exhausted = requested and attempt_count > max_retries
+
+        # Build retry result
+        retry_result = {
+            "requested": requested,
+            "trigger_source": trigger_source,
+            "retry_reason": retry_reason,
+            "attempt_count": attempt_count,
+            "max_attempts": max_retries,
+            "exhausted": exhausted,
+        }
+
+        # If retry requested but not exhausted, prepare hint and quota
+        ai_retry_hint = None
+        ai_tool_quota = 20
+
+        if requested and not exhausted:
+            # Tighten quotas: 20 -> 16 -> 12
+            quotas = [20, 16, 12]
+            ai_tool_quota = quotas[min(attempt_count, len(quotas) - 1)]
+
+            ai_retry_hint = {
+                "previous_issues": issues or [retry_reason],
+                "previous_warnings": [],
+                "attempt": attempt_count,
+            }
+
+        status = "重试" if requested and not exhausted else ("耗尽" if exhausted else "通过")
+        print(f"  [AIRetry] 状态: {status} (attempt {attempt_count}/{max_retries})")
+
+        return {
+            **state,
+            "ai_retry_result": retry_result,
+            "ai_retry_hint": ai_retry_hint,
+            "ai_tool_quota_per_item": ai_tool_quota,
+        }
