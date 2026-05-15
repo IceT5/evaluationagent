@@ -111,14 +111,8 @@ class AIAgent(BaseAgent):
                 else:
                     result_state = orchestrator.safe_run(invoke_state)
 
-                # 用产出物判断成功，而非检查内部重试状态
-                if result_state.get("ai_report_md") is not None:
-                    break
-                if result_state.get("ai_analysis_summary", {}).get("status") == "failed":
-                    break
-                # 其他情况：外部重试
-                state = {**state, **result_state}
-                continue
+                # 子图正常完成（无论成功或内部重试耗尽），直接退出外部循环
+                break
 
             except InterruptException:
                 print(f"\n  用户中断，停止执行")

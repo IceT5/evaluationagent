@@ -143,7 +143,7 @@ class AILLMInvocationAgent(BaseAgent):
             name="AILLMInvocationAgent",
             description="执行 AI 分析的 LLM 调用（多轮 + batch + tool use）",
             category="analysis",
-            inputs=["ai_main_rounds", "ai_batch_inputs", "llm"],
+            inputs=["ai_main_rounds", "ai_batch_inputs"],
             outputs=["ai_llm_responses", "ai_domain_mapping_data"],
             dependencies=["AIAnalysisPlanningAgent"],
         )
