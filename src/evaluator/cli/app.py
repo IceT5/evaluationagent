@@ -452,6 +452,7 @@ class CommandHandler:
             llm_config = None
             if self.llm_client:
                 llm_config = {
+                    "provider": getattr(self.llm_client, 'provider', None) or os.getenv("LLM_PROVIDER", "openai"),
                     "api_key": os.getenv("OPENAI_API_KEY"),
                     "base_url": os.getenv("OPENAI_BASE_URL"),
                     "model": getattr(self.llm_client, 'model', None),

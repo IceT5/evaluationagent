@@ -50,13 +50,16 @@ class LLMClient:
     
     def __init__(
         self,
-        provider: str,
+        provider: Optional[str] = None,
         model: Optional[str] = None,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
     ):
+        # 如果没有指定 provider，从环境变量读取
+        if provider is None:
+            provider = os.getenv("LLM_PROVIDER") or os.getenv("OPENAI_PROVIDER", "openai")
         # 如果没有指定模型，从环境变量读取
         if model is None:
             model = os.getenv("DEFAULT_MODEL")
