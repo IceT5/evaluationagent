@@ -87,6 +87,7 @@ class AIResultMergingAgent(BaseAgent):
         ai_data = state.get("ai_data") or {}
 
         # Collect all successful batch responses
+        all_responses = []
         for batch_idx, batch in enumerate(batch_outputs.get("batches", [])):
             if batch.get("success") and batch.get("response"):
                 all_responses.append((batch_idx, batch["response"]))
