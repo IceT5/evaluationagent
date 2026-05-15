@@ -37,14 +37,14 @@ class SimpleToolUseMonitor:
     def check_before_call(self, item_name: str, tool_name: str, args: Dict) -> tuple:
         count = self.item_call_count.get(item_name, 0)
         if count >= self.max_per_item:
-            return False, f"{item_name} 已达配额上限 ({self.max_per_item} 次)"
+            return False, f"{item_name} 已达配额上限 ({self.max_per_item} 次)", None
         if self.total_calls >= self.max_total:
-            return False, f"整个 batch 已达配额上限 ({self.max_total} 次)"
+            return False, f"整个 batch 已达配额上限 ({self.max_total} 次)", None
         sig = (item_name, tool_name, json.dumps(args, sort_keys=True))
         for h in self.call_history:
             if h["signature"] == sig:
                 return False, "重复查询", h.get("result")
-        return True, ""
+        return True, "", None
 
     def record_call(self, item_name: str, tool_name: str, args: Dict, result: Any):
         self.item_call_count[item_name] = self.item_call_count.get(item_name, 0) + 1
@@ -415,10 +415,9 @@ class AILLMInvocationAgent(BaseAgent):
 
                 # Determine item context
                 item_name = tool_args.get("item_name", "unknown")
-                allowed, reason = monitor.check_before_call(item_name, tool_name, tool_args)
+                allowed, reason, cached = monitor.check_before_call(item_name, tool_name, tool_args)
                 if not allowed:
-                    if len(reason) == 3 and isinstance(reason, tuple):
-                        _, _, cached = reason
+                    if cached is not None:
                         result = cached
                     else:
                         result = {"error": "QUOTA_EXCEEDED", "message": reason}
