@@ -149,9 +149,12 @@ class AIResultMergingAgent(BaseAgent):
 
         # sections[0] is preamble, then alternating: name, content
         for i in range(1, len(sections), 2):
-            name = sections[i].strip()
+            raw_name = sections[i].strip()
+            # 规范化：去掉"（规范文档）"后缀和文件扩展名
+            name = re.sub(r"[（(]\s*规范文档\s*[）)]", "", raw_name).strip()
+            name = re.sub(r"\.(md|yaml|yml|json|toml)$", "", name, flags=re.IGNORECASE).strip()
             content = sections[i + 1].strip() if i + 1 < len(sections) else ""
             if name and content:
-                items[name] = f"## {name}\n{content}"
+                items[name] = f"## {raw_name}\n{content}"
 
         return items

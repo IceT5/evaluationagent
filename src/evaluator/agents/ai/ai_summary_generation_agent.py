@@ -140,6 +140,17 @@ class AISummaryGenerationAgent(BaseAgent):
                 "ai_analysis_summary": self._empty_summary(),
             }
 
+        # 提取规范文档分析结果
+        assembled = state.get("ai_assembled_data") or {}
+        ai_data = state.get("ai_data") or {}
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
+        spec_parts = []
+        for spec in spec_items:
+            detail = assembled.get("detailed_analyses", {}).get(spec["name"], "")
+            if detail:
+                spec_parts.append(f"### {spec['name']}\n{detail[:2000]}")
+        spec_analysis = "\n\n".join(spec_parts) if spec_parts else "（未检测到规范文档分析结果）"
+
         llm = state.get("llm") or self.llm
         if not llm:
             return {
@@ -148,7 +159,7 @@ class AISummaryGenerationAgent(BaseAgent):
             }
 
         # Build prompt
-        prompt = self._build_prompt(cards, domain_mapping, structural)
+        prompt = self._build_prompt(cards, domain_mapping, structural, spec_analysis)
 
         try:
             response = self._call_llm(llm, prompt)
@@ -165,7 +176,8 @@ class AISummaryGenerationAgent(BaseAgent):
         }
 
     def _build_prompt(
-        self, cards: List[Dict], domain_mapping: Dict, structural: Dict
+        self, cards: List[Dict], domain_mapping: Dict, structural: Dict,
+        spec_analysis: str = "（未检测到规范文档分析结果）",
     ) -> str:
         # Domain JSON (compact)
         domain_json = json.dumps(
@@ -196,7 +208,7 @@ class AISummaryGenerationAgent(BaseAgent):
         ) if structural else "{}"
 
         # Spec analysis from batch output (if available)
-        spec_analysis = "（未检测到规范文档分析结果）"
+        # spec_analysis passed as parameter
 
         return SUMMARY_PROMPT_TEMPLATE.format(
             domain_json=domain_json[:5000],

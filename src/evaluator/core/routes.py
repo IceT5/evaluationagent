@@ -409,11 +409,11 @@ def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "
         ai_needs_retry = state.get("ai_review_result", {}).get("needs_retry", False)
 
         cicd_retry_count = state.get("cicd_retry_count", 0)
-        ai_retry_count = state.get("ai_retry_count", 0)
+        ai_reviewer_retry_count = state.get("ai_reviewer_retry_count", 0)
 
         if cicd_needs_retry and cicd_retry_count < 2:
             return "cicd"
-        if ai_needs_retry and ai_retry_count < 2:
+        if ai_needs_retry and ai_reviewer_retry_count < 2:
             return "ai"
 
     return "reporter"
@@ -521,17 +521,25 @@ def route_after_finalize(state: EvaluatorState) -> Literal["reviewer", "error_ha
 @traceable(name="prepare_ai_retry", run_type="chain", tags=['router', 'ai_retry'])
 def prepare_ai_retry(state: EvaluatorState) -> Dict[str, Any]:
     """准备 AI 重试参数"""
-    review_result = state.get("review_result", {}) or {}
-    retry_count = state.get("ai_retry_count", 0)
+    ai_review_result = state.get("ai_review_result") or {}
+    retry_count = state.get("ai_reviewer_retry_count", 0)
 
-    quotas = [20, 16, 12]
+    quotas = [10, 7, 5]
     next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
 
+    # 提取 message 字符串，过滤 warning 级别
+    issues = [
+        i.get("message", str(i))
+        for i in ai_review_result.get("issues", [])
+        if i.get("severity") != "warning"
+    ]
+
     return {
-        "ai_retry_count": retry_count + 1,
+        "ai_reviewer_retry_count": retry_count + 1,
         "ai_retry_hint": {
-            "previous_issues": review_result.get("issues", []),
-            "previous_warnings": review_result.get("warnings", []),
+            "previous_issues": issues[:5],
+            "previous_warnings": [],
+            "attempt": retry_count + 1,
         },
         "ai_tool_quota_per_item": next_quota,
     }

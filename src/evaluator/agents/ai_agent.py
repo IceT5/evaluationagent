@@ -101,10 +101,9 @@ class AIAgent(BaseAgent):
             try:
                 orchestrator = self._get_orchestrator()
 
-                # Inject retry state
                 invoke_state = {
                     **state,
-                    "ai_retry_count": state.get("ai_retry_count", 0) + attempt,
+                    "ai_retry_count": state.get("ai_retry_count", 0),
                 }
 
                 if orchestrator.graph:
@@ -112,15 +111,14 @@ class AIAgent(BaseAgent):
                 else:
                     result_state = orchestrator.safe_run(invoke_state)
 
-                # Check if retry is needed (from internal quality check)
-                retry_result = result_state.get("ai_retry_result", {})
-                if retry_result.get("requested") and not retry_result.get("exhausted"):
-                    print(f"  [AIAgent] 检测到需要重试: {retry_result.get('retry_reason', '')}")
-                    state = {**state, **result_state}
-                    continue
-
-                # Success or retry exhausted
-                break
+                # 用产出物判断成功，而非检查内部重试状态
+                if result_state.get("ai_report_md") is not None:
+                    break
+                if result_state.get("ai_analysis_summary", {}).get("status") == "failed":
+                    break
+                # 其他情况：外部重试
+                state = {**state, **result_state}
+                continue
 
             except InterruptException:
                 print(f"\n  用户中断，停止执行")

@@ -1119,6 +1119,41 @@ class ReviewerAgent(BaseAgent):
                     "message": f"未映射 Item 占比 {unmapped_rate:.0%}: {unmapped[:5]}",
                 })
 
+        # 5. 虚构检查：报告中出现了 ai_data 中不存在的 item
+        if item_names and summary_cards:
+            reported_names = {c.get("name", "") for c in summary_cards if c.get("name")}
+            fabricated = reported_names - item_names
+            if fabricated:
+                print(f"  [CRITICAL] 虚构 item ({len(fabricated)} 个): {sorted(fabricated)[:5]}")
+                issues.append({
+                    "severity": "critical",
+                    "type": "ai_item_fabricated",
+                    "message": f"报告中出现了 ai_data 中不存在的 item: {sorted(fabricated)[:5]}",
+                })
+
+        # 6. 内容质量：分析深度
+        if summary_cards:
+            no_issues_count = sum(1 for c in summary_cards if not c.get("issues"))
+            no_issues_rate = no_issues_count / len(summary_cards)
+            if no_issues_rate > 0.7:
+                issues.append({
+                    "severity": "warning",
+                    "type": "ai_shallow_analysis",
+                    "message": f"{no_issues_rate:.0%} 的 item 无问题点，分析深度可能不足",
+                })
+
+        # 7. 内容质量：tool call 使用率
+        batch_outputs = state.get("ai_batch_outputs_data") or {}
+        tool_stats_list = [b.get("tool_stats", {}) for b in batch_outputs.get("batches", []) if b.get("tool_stats")]
+        if tool_stats_list:
+            avg_calls = sum(s.get("avg_calls_per_item", 0) for s in tool_stats_list) / len(tool_stats_list)
+            if avg_calls < 2:
+                issues.append({
+                    "severity": "warning",
+                    "type": "ai_low_tool_usage",
+                    "message": f"平均每 item 仅调用 {avg_calls:.1f} 次工具，分析可能信息不足",
+                })
+
         # 决策
         critical_count = sum(1 for i in issues if i.get("severity") == "critical")
         incomplete_count = sum(1 for i in issues if i.get("severity") == "incomplete")

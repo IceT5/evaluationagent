@@ -242,14 +242,18 @@ def build_global_context(
                     rel_context += f"- **{skill_name}**: {skill.get('description', 'N/A')}\n"
 
         # Incoming (反向): 谁调用了当前 item
+        incoming_callers = []
         for rel_type in ["skill_calls_agent", "skill_calls_skill", "agent_calls_skill", "agent_calls_agent"]:
             for src, targets in relationships.get(rel_type, {}).items():
                 if item_name in targets and src not in batch_item_names:
                     src_item = item_index.get(src)
                     if src_item:
-                        rel_context += f"\n### {item_name} 被 {src} 调用\n"
-                        rel_context += f"- **{src}** ({src_item.get('type', 'unknown')}): {src_item.get('description', 'N/A')}\n"
-                        break
+                        incoming_callers.append((src, src_item))
+
+        if incoming_callers:
+            rel_context += f"\n### {item_name} 的调用方\n"
+            for src, src_item in incoming_callers:
+                rel_context += f"- **{src}** ({src_item.get('type', 'unknown')}): {src_item.get('description', 'N/A')}\n"
 
     if rel_context:
         context += "## 当前批次的调用关系\n" + rel_context + "\n"
@@ -484,6 +488,7 @@ def _parse_frontmatter_lite(content: str) -> Tuple[str, List[str]]:
     tools: List[str] = []
 
     in_fm = False
+    in_tools = False
     for line in content.split("\n"):
         stripped = line.strip()
         if stripped == "---":
@@ -494,13 +499,15 @@ def _parse_frontmatter_lite(content: str) -> Tuple[str, List[str]]:
         if in_fm:
             if stripped.startswith("description:"):
                 desc = stripped[len("description:"):].strip().strip('"').strip("'")
+                in_tools = False
             elif stripped.startswith("tools:"):
-                pass  # Will parse as list below
-            elif stripped.startswith("- ") and not desc:
-                # Could be a tool entry
+                in_tools = True
+            elif in_tools and stripped.startswith("- "):
                 tool_name = stripped[2:].strip().strip('"').strip("'")
                 if tool_name and not tool_name.startswith("$"):
                     tools.append(tool_name)
+            elif stripped and not stripped.startswith("-") and ":" in stripped:
+                in_tools = False
 
     return desc, tools
 

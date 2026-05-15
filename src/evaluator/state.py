@@ -218,6 +218,7 @@ class EvaluatorState(TypedDict, total=False):
     ai_retry_count: int
     ai_retry_hint: Optional[Dict[str, Any]]
     ai_tool_quota_per_item: int
+    ai_reviewer_retry_count: int
     ai_quality_check_result: Optional[Dict]
     ai_structural_features: Optional[Dict]
 

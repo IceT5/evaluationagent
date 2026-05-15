@@ -300,9 +300,11 @@ def _generate_batch_inputs(
 
     total_batches = len(non_spec_batches)
 
+    all_items = non_spec_items + spec_items
+
     for idx, batch in enumerate(non_spec_batches):
         is_spec_batch = all(i.get("type") == "spec_doc" for i in batch)
-        prompt = _build_batch_prompt(batch, relationships, global_context, items, project_name, idx, total_batches, is_spec_batch)
+        prompt = _build_batch_prompt(batch, relationships, global_context, all_items, project_name, idx, total_batches, is_spec_batch)
         batches.append({
             "batch_index": idx,
             "total_batches": total_batches,

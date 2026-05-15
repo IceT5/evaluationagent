@@ -429,8 +429,8 @@ def _create_ai_node(agent, studio_mode: bool = False):
         from evaluator.core.routes import prepare_ai_retry
         state = _ensure_interactive_mode(state, studio_mode=studio_mode)
 
-        ai_retry_hint = state.get("ai_retry_hint")
-        if ai_retry_hint:
+        ai_review = state.get("ai_review_result") or {}
+        if ai_review.get("needs_retry"):
             retry_updates = prepare_ai_retry(state)
             state = {**state, **retry_updates}
 

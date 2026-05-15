@@ -73,11 +73,11 @@ class AIRetryHandlingAgent(BaseAgent):
 
         # If retry requested but not exhausted, prepare hint and quota
         ai_retry_hint = None
-        ai_tool_quota = 20
+        ai_tool_quota = 10
 
         if requested and not exhausted:
-            # Tighten quotas: 20 -> 16 -> 12
-            quotas = [20, 16, 12]
+            # Tighten quotas: 10 -> 7 -> 5
+            quotas = [10, 7, 5]
             ai_tool_quota = quotas[min(attempt_count, len(quotas) - 1)]
 
             ai_retry_hint = {
@@ -94,4 +94,5 @@ class AIRetryHandlingAgent(BaseAgent):
             "ai_retry_result": retry_result,
             "ai_retry_hint": ai_retry_hint,
             "ai_tool_quota_per_item": ai_tool_quota,
+            "ai_retry_count": attempt_count,
         }

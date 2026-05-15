@@ -29,7 +29,7 @@ class SimpleToolUseMonitor:
 
     def __init__(self, total_items: int, max_per_item: int = 20):
         self.max_per_item = max_per_item
-        self.max_total = total_items * 30
+        self.max_total = total_items * 15
         self.item_call_count: Dict[str, int] = {}
         self.total_calls = 0
         self.call_history: List[Dict] = []
@@ -212,7 +212,11 @@ class AILLMInvocationAgent(BaseAgent):
                 interrupt_controller.check()
 
             messages = [{"role": "system", "content": system_prompt}]
-            # Add retry hint if present
+            # Add conversation history first (correct order)
+            for msg in conversation:
+                messages.append(msg)
+
+            # Current round prompt last
             if retry_hint and idx == 0:
                 hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
                 for issue in retry_hint.get("previous_issues", [])[:5]:
@@ -220,10 +224,6 @@ class AILLMInvocationAgent(BaseAgent):
                 messages.append({"role": "user", "content": round_prompt + hint_text})
             else:
                 messages.append({"role": "user", "content": round_prompt})
-
-            # Add conversation history
-            for msg in conversation:
-                messages.append(msg)
 
             try:
                 response = self._call_llm(llm, messages)
@@ -348,15 +348,26 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _call_llm(self, llm: Any, messages: List[Dict]) -> str:
         """调用 LLM"""
-        if hasattr(llm, "chat"):
-            # Simple chat interface
-            last_msg = messages[-1]["content"]
-            return llm.chat(last_msg, system_prompt=messages[0]["content"] if messages else "")
-        elif hasattr(llm, "invoke"):
+        if hasattr(llm, "invoke"):
             response = llm.invoke(messages)
             if hasattr(response, "content"):
                 return response.content
             return str(response)
+        elif hasattr(llm, "chat"):
+            # chat 接口：将历史拼接为上下文，确保传入当前轮 prompt
+            history_text = ""
+            for msg in messages[1:-1]:
+                role = msg.get("role", "")
+                content = msg.get("content", "")
+                if role == "user":
+                    history_text += f"[用户]: {content}\n\n"
+                elif role == "assistant":
+                    history_text += f"[助手]: {content}\n\n"
+            last_msg = messages[-1]["content"]
+            if history_text:
+                last_msg = f"[对话历史]\n{history_text}\n[当前问题]\n{last_msg}"
+            system = messages[0]["content"] if messages and messages[0].get("role") == "system" else ""
+            return llm.chat(last_msg, system_prompt=system)
         else:
             raise RuntimeError("不支持的 LLM 接口")
 
@@ -569,7 +580,10 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _extract_domain_json(self, rounds_data: Dict) -> Optional[Dict]:
         """从 Round 2 响应中提取 domain mapping JSON"""
-        for round_item in rounds_data.get("rounds", []):
+        rounds = rounds_data.get("rounds", [])
+        # 优先从 Round 2 提取，fallback 到其他 rounds
+        ordered = sorted(rounds, key=lambda r: 0 if r.get("round_id") == "round_2" else 1)
+        for round_item in ordered:
             response = round_item.get("response", "")
             # Try AI_DOMAIN_JSON marker
             match = re.search(
