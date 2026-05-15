@@ -320,14 +320,6 @@ class AILLMInvocationAgent(BaseAgent):
         items_in_batch = batch_input.get("items", [])
         total_items = len(items_in_batch)
 
-        # Build tool execution context
-        tool_ctx = {
-            "ai_data": ai_data,
-            "project_path": project_path,
-            "cache": self._tool_cache,
-        }
-        monitor = SimpleToolUseMonitor(total_items, max_per_item=quota_per_item)
-
         # Add retry hint to prompt
         if retry_hint:
             hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
@@ -336,21 +328,41 @@ class AILLMInvocationAgent(BaseAgent):
             prompt = prompt + hint_text
 
         try:
-            response = self._call_llm_with_tools(
-                llm, prompt, tool_ctx, monitor, max_rounds=10,
+            # 创建 AI 工具集
+            from evaluator.skills.ai_analyzer.ai_tools import AIToolkit
+            toolkit = AIToolkit(ai_data, project_path=project_path)
+            tools = toolkit.get_tools()
+
+            # 使用 CICD 验证过的 chat_with_tools_limited 方法
+            response, tool_call_history = llm.chat_with_tools_limited(
+                initial_prompt=prompt,
+                tools=tools,
                 system_prompt=system_prompt,
+                max_iterations=15,
+                timeout=300,
             )
+
+            # 统计工具调用
+            stats = {
+                "total_calls": len(tool_call_history),
+                "avg_calls_per_item": len(tool_call_history) / max(len(batch_input.get("items", [])), 1),
+                "tool_breakdown": {},
+            }
+            for call in tool_call_history:
+                tool_name = call.get("tool_name", "unknown")
+                stats["tool_breakdown"][tool_name] = stats["tool_breakdown"].get(tool_name, 0) + 1
+
             return {
                 "success": True,
                 "response": response,
-                "tool_stats": monitor.get_stats(),
+                "tool_stats": stats,
             }
         except Exception as e:
             return {
                 "success": False,
                 "response": "",
                 "error": str(e),
-                "tool_stats": monitor.get_stats(),
+                "tool_stats": {"total_calls": 0, "avg_calls_per_item": 0, "tool_breakdown": {}},
             }
 
     def _call_llm(self, llm: Any, messages: List[Dict]) -> str:
