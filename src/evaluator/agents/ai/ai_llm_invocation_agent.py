@@ -159,6 +159,13 @@ class AILLMInvocationAgent(BaseAgent):
             return {**state, "ai_llm_responses": []}
 
         llm = state.get("llm") or self.llm
+        if llm is None:
+            try:
+                from evaluator.llm import get_default_client
+                llm = get_default_client()
+                self.llm = llm
+            except Exception:
+                pass
         if not llm:
             return {
                 **state,
