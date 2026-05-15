@@ -289,7 +289,7 @@ def _generate_batch_inputs(
 
     for idx, batch in enumerate(non_spec_batches):
         is_spec_batch = all(i.get("type") == "spec_doc" for i in batch)
-        prompt = _build_batch_prompt(batch, relationships, global_context, project_name, idx, total_batches, is_spec_batch)
+        prompt = _build_batch_prompt(batch, relationships, global_context, items, project_name, idx, total_batches, is_spec_batch)
         batches.append({
             "batch_index": idx,
             "total_batches": total_batches,
@@ -305,6 +305,7 @@ def _build_batch_prompt(
     batch_items: List[Dict],
     relationships: Dict,
     global_context: str,
+    all_items: List[Dict],
     project_name: str,
     batch_idx: int,
     total_batches: int,
@@ -313,9 +314,9 @@ def _build_batch_prompt(
     """构建单个 batch prompt"""
     from evaluator.skills.ai_analyzer.ai_data_extractor import build_global_context
 
-    # Build batch-specific global context
+    # Build batch-specific global context (需要全量 items 构建 item_index 查找关系中的对方)
     batch_context = build_global_context(
-        [i for i in []],  # Full item list not needed here
+        all_items,
         relationships,
         batch_items,
         project_name,
