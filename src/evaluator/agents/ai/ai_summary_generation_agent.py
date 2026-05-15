@@ -14,6 +14,12 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
 
 请基于以下信息，输出 JSON 格式的评分与建议。
 
+重要约束：
+- 评分 rationale 必须引用上方提供的数据中的具体事实，不得凭空编造
+- strengths/weaknesses 中的 evidence 必须指向实际存在的 item 或关系
+- recommendations 必须针对上方数据中发现的实际问题，不要提出与项目无关的泛泛建议
+- notable_observations 中的 items 必须是上方 Domain 结构中实际存在的 item 名称
+
 ## Domain 结构
 {domain_json}
 

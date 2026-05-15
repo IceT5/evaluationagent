@@ -188,6 +188,7 @@ class AILLMInvocationAgent(BaseAgent):
         batch_outputs = self._execute_batches(
             llm, batch_inputs, ai_data, project_path,
             quota_per_item, retry_hint,
+            system_prompt=system_prompt,
         )
 
         return {
@@ -259,6 +260,7 @@ class AILLMInvocationAgent(BaseAgent):
     def _execute_batches(
         self, llm: Any, batch_inputs: List[Dict], ai_data: Dict,
         project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        system_prompt: str = "",
     ) -> Dict[str, Any]:
         """执行 batch 分析（并发）"""
         if not batch_inputs:
@@ -266,7 +268,8 @@ class AILLMInvocationAgent(BaseAgent):
 
         def _run_batch(batch_input: Dict) -> Dict:
             return self._run_single_batch(
-                llm, batch_input, ai_data, project_path, quota_per_item, retry_hint
+                llm, batch_input, ai_data, project_path, quota_per_item, retry_hint,
+                system_prompt=system_prompt,
             )
 
         # Parallel execution
@@ -303,6 +306,7 @@ class AILLMInvocationAgent(BaseAgent):
     def _run_single_batch(
         self, llm: Any, batch_input: Dict, ai_data: Dict,
         project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        system_prompt: str = "",
     ) -> Dict:
         """执行单个 batch（含 Tool Use）"""
         prompt = batch_input.get("prompt", "")
@@ -326,7 +330,8 @@ class AILLMInvocationAgent(BaseAgent):
 
         try:
             response = self._call_llm_with_tools(
-                llm, prompt, tool_ctx, monitor, max_rounds=10
+                llm, prompt, tool_ctx, monitor, max_rounds=10,
+                system_prompt=system_prompt,
             )
             return {
                 "success": True,
@@ -357,10 +362,13 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _call_llm_with_tools(
         self, llm: Any, prompt: str, tool_ctx: Dict, monitor: SimpleToolUseMonitor,
-        max_rounds: int = 10,
+        max_rounds: int = 10, system_prompt: str = "",
     ) -> str:
         """调用 LLM 并处理 Tool Use 循环"""
-        messages = [{"role": "user", "content": prompt}]
+        messages = []
+        if system_prompt:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": prompt})
 
         for round_idx in range(max_rounds):
             if HAS_INTERRUPT:
