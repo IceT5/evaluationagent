@@ -212,14 +212,9 @@ class EvaluatorState(TypedDict, total=False):
     ai_item_summary_cards: Optional[List[Dict[str, Any]]]
     ai_domain_mapping_data: Optional[Dict[str, Any]]
     ai_organized_domain_details: Optional[Dict[str, Any]]
-    ai_validation_result: Optional[Dict[str, Any]]
-    ai_contract_check_result: Optional[Dict[str, Any]]
     ai_retry_result: Optional[Dict[str, Any]]
-    ai_failure_data: Optional[Dict[str, Any]]
-    ai_report_contract: Optional[Dict[str, Any]]
     ai_analysis_summary: Optional[Dict]
     ai_report_md: Optional[str]
-    ai_report_html: Optional[str]
     ai_retry_count: int
     ai_retry_hint: Optional[Dict[str, Any]]
     ai_tool_quota_per_item: int

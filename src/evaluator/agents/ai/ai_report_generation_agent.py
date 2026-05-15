@@ -23,7 +23,7 @@ class AIReportGenerationAgent(BaseAgent):
             description="生成 AI 工程化分析 Markdown 报告",
             category="analysis",
             inputs=["ai_organized_domain_details", "ai_analysis_summary", "ai_rounds_data"],
-            outputs=["ai_report_md", "ai_report_html"],
+            outputs=["ai_report_md"],
             dependencies=["AISummaryGenerationAgent"],
         )
 
