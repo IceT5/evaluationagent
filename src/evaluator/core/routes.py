@@ -104,17 +104,17 @@ def route_after_cicd(state: EvaluatorState) -> Literal["reviewer", "error_handle
     
     if status == "no_cicd":
         return "skip"
-    
+
     if status == "failed":
         retry_count = state.get("cicd_retry_count", 0)
         if retry_count < 3:
             return "cicd"
         return "error_handler"
-    
+
     if status == "success":
-        return "orchestrator"
-    
-    return "orchestrator"
+        return "reviewer"
+
+    return "reviewer"
 
 
 @traceable(name="route_after_review", run_type="chain", tags=['router', 'review'])
