@@ -15,9 +15,11 @@ class ReporterAgent(BaseAgent):
     def describe(cls) -> AgentMeta:
         return AgentMeta(
             name="ReporterAgent",
-            description="将 Markdown 报告转换为交互式 HTML 报告",
+            description="将 CICD + AI 分析报告转换为交互式 HTML 报告",
             category="output",
-            inputs=["cicd_analysis", "project_name", "review_result"],
+            inputs=["cicd_analysis", "project_name", "review_result",
+                    "ai_report_md", "ai_organized_domain_details",
+                    "ai_analysis_summary", "ai_data", "ai_structural_features"],
             outputs=["html_report", "report_path"],
             dependencies=["ReviewerAgent"],
         )
@@ -117,6 +119,13 @@ class ReporterAgent(BaseAgent):
         if review_summary:
             appendix = review_summary + "\n\n" + appendix
         
+        # AI 分析数据
+        ai_organized = state.get("ai_organized_domain_details") or {}
+        ai_summary = state.get("ai_analysis_summary") or {}
+        ai_data = state.get("ai_data") or {}
+        ai_structural = state.get("ai_structural_features") or {}
+        has_ai = bool(state.get("ai_report_md"))
+
         print("\n[2/3] 生成交互式 HTML...")
 
         html_content = self._generate_html(
@@ -130,6 +139,11 @@ class ReporterAgent(BaseAgent):
             statistics=statistics,
             ci_data_path=ci_data_path,
             organized_stage_details=state.get("organized_stage_details") or {},
+            ai_organized=ai_organized,
+            ai_summary=ai_summary,
+            ai_data=ai_data,
+            ai_structural=ai_structural,
+            has_ai=has_ai,
         )
         
         print("\n[3/3] 保存报告...")
@@ -459,6 +473,11 @@ class ReporterAgent(BaseAgent):
         statistics: dict,
         ci_data_path: str,
         organized_stage_details: dict | None = None,
+        ai_organized: dict | None = None,
+        ai_summary: dict | None = None,
+        ai_data: dict | None = None,
+        ai_structural: dict | None = None,
+        has_ai: bool = False,
     ) -> str:
         """生成交互式 HTML"""
 
@@ -472,7 +491,10 @@ class ReporterAgent(BaseAgent):
             layer_name = layer.get("name", f"阶段{i+1}")
             anchor = f"stage-{i+1}"
             nav_items.append(f'<li><a href="#{anchor}" class="nav-link" data-section="{anchor}">{layer_name}</a></li>')
-        
+
+        if has_ai:
+            nav_items.append('<li><a href="#ai-analysis" class="nav-link" data-section="ai-analysis">AI 分析</a></li>')
+
         nav_items.extend([
             '<li><a href="#scripts" class="nav-link" data-section="scripts">脚本目录索引</a></li>',
             '<li><a href="#findings" class="nav-link" data-section="findings">关键发现和建议</a></li>',
@@ -487,7 +509,7 @@ class ReporterAgent(BaseAgent):
         workflow_jobs = self._extract_workflow_jobs(ci_data_path)
         
         css = self._generate_css()
-        js = self._generate_js(architecture_data, workflow_details, statistics, workflow_jobs)
+        js = self._generate_js(architecture_data, workflow_details, statistics, workflow_jobs, ai_summary=ai_summary)
         
         html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -595,7 +617,10 @@ class ReporterAgent(BaseAgent):
             
             <!-- 各阶段详情 -->
             {stage_contents}
-            
+
+            <!-- AI 分析 -->
+            {self._generate_ai_section(ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {}) if has_ai else ''}
+
             <!-- 脚本目录索引 -->
             <section id="scripts" class="section" data-title="脚本目录索引">
                 <div class="section-header">
@@ -641,6 +666,247 @@ class ReporterAgent(BaseAgent):
 </html>'''
         return html
     
+    # ========== AI 分析 HTML 生成 ==========
+
+    def _generate_ai_section(
+        self,
+        ai_organized: dict,
+        ai_summary: dict,
+        ai_data: dict,
+        ai_structural: dict,
+    ) -> str:
+        """生成 AI 分析完整 section HTML"""
+        stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
+        domain_html = self._generate_ai_domain_contents(ai_organized)
+        summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
+
+        return f'''
+            <!-- AI 分析 -->
+            <section id="ai-analysis" class="section" data-title="AI 分析">
+                <div class="section-header">
+                    <h2>AI 工程化分析</h2>
+                    <button class="toggle-btn" data-target="ai-analysis-content">折叠</button>
+                </div>
+                <div id="ai-analysis-content" class="section-content">
+                    {stats_html}
+                    {domain_html}
+                    {summary_html}
+                </div>
+            </section>
+        '''
+
+    def _generate_ai_stats_html(
+        self, ai_organized: dict, ai_summary: dict, ai_data: dict, ai_structural: dict
+    ) -> str:
+        """生成 AI 统计卡片 + 评分雷达图"""
+        items = ai_data.get("items", [])
+        domains = ai_organized.get("domains", [])
+        relationships = ai_data.get("relationships", {})
+        all_pairs = relationships.get("all_pairs", [])
+
+        item_count = len(items)
+        domain_count = len(domains)
+        rel_count = len(all_pairs)
+
+        scores = ai_summary.get("scores", {})
+        score_values = [v.get("score", 0) if isinstance(v, dict) else v for v in scores.values()]
+        avg_score = f"{sum(score_values) / len(score_values):.1f}" if score_values else "-"
+
+        html = f'''
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-value">{item_count}</div>
+                <div class="stat-label">AI Item 总数</div>
+            </div>
+            <div class="stat-card green">
+                <div class="stat-value">{domain_count}</div>
+                <div class="stat-label">功能域数量</div>
+            </div>
+            <div class="stat-card orange">
+                <div class="stat-value">{rel_count}</div>
+                <div class="stat-label">调用关系</div>
+            </div>
+            <div class="stat-card purple">
+                <div class="stat-value">{avg_score}</div>
+                <div class="stat-label">平均评分</div>
+            </div>
+        </div>
+        '''
+
+        if scores:
+            html += '''
+            <div class="charts-grid">
+                <div class="chart-container">
+                    <h4>评分雷达图</h4>
+                    <div class="chart-wrapper">
+                        <canvas id="chart-ai-scores"></canvas>
+                    </div>
+                </div>
+            </div>
+            '''
+
+        return html
+
+    def _generate_ai_domain_contents(self, ai_organized: dict) -> str:
+        """生成域详情卡片（复用 workflow-card 模式）"""
+        domains = ai_organized.get("domains", [])
+        if not domains:
+            return ""
+
+        sections = []
+        for domain in domains:
+            domain_name = domain.get("name", "未命名域")
+            items = domain.get("items", [])
+            if not items:
+                continue
+
+            item_cards = []
+            for item in items:
+                item_name = item.get("name", "")
+                responsibility = item.get("responsibility", "")
+                boundary = item.get("boundary", "")
+                issues = item.get("issues", [])
+                evidence = item.get("evidence", [])
+
+                card_html = f'<div class="ai-item-card">'
+                card_html += f'<h5>{self._escape_html(item_name)}</h5>'
+
+                if responsibility:
+                    card_html += f'<p><strong>职责:</strong> {self._escape_html(responsibility)}</p>'
+                if boundary:
+                    card_html += f'<p><strong>边界:</strong> {self._escape_html(boundary)}</p>'
+
+                if issues:
+                    card_html += '<div style="margin-top: 8px;">'
+                    for issue in issues:
+                        if isinstance(issue, dict):
+                            sev = issue.get("severity", "unknown").lower()
+                            desc = issue.get("description", "")
+                            card_html += f'<div style="margin: 4px 0;"><span class="ai-issue-badge {sev}">{sev}</span>{self._escape_html(desc)}</div>'
+                    card_html += '</div>'
+
+                if evidence:
+                    card_html += '<ul class="ai-evidence-list">'
+                    for ev in evidence:
+                        if isinstance(ev, str):
+                            card_html += f'<li>{self._escape_html(ev)}</li>'
+                    card_html += '</ul>'
+
+                card_html += '</div>'
+                item_cards.append(card_html)
+
+            items_html = "\n".join(item_cards)
+            anchor = self._to_anchor(domain_name)
+
+            sections.append(f'''
+            <div class="workflow-card" id="ai-domain-{anchor}">
+                <div class="workflow-card-header">
+                    <h4>{self._escape_html(domain_name)} ({len(items)} items)</h4>
+                    <div>
+                        <div class="meta">
+                            <span class="meta-item toggle-hint">点击展开详情</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="workflow-card-body collapsed">
+                    {items_html}
+                </div>
+            </div>''')
+
+        # 跨域关系
+        cross_links = ai_organized.get("cross_domain_links", [])
+        cross_html = ""
+        if cross_links:
+            cross_html = '<div style="margin-top: 20px;"><h3>跨域关系</h3>'
+            for link in cross_links:
+                if isinstance(link, dict):
+                    src = link.get("source", "")
+                    tgt = link.get("target", "")
+                    reason = link.get("reason", "")
+                    cross_html += f'<div class="ai-cross-domain-link">{self._escape_html(src)} &rarr; {self._escape_html(tgt)}: {self._escape_html(reason)}</div>'
+            cross_html += '</div>'
+
+        # 未映射 items
+        unmapped = ai_organized.get("unmapped_items", [])
+        unmapped_html = ""
+        if unmapped:
+            unmapped_html = f'<p style="color: var(--warning); margin-top: 10px;">未映射 items ({len(unmapped)}): {", ".join(unmapped[:5])}</p>'
+
+        return "\n".join(sections) + cross_html + unmapped_html
+
+    def _generate_ai_summary_html(self, ai_summary: dict, ai_structural: dict) -> str:
+        """生成评分、优势、不足、建议、观察"""
+        if not ai_summary:
+            return ""
+
+        parts = []
+
+        # 优势
+        strengths = ai_summary.get("strengths", [])
+        if strengths:
+            lines = ["<h3>优势</h3><ul>"]
+            for s in strengths:
+                if isinstance(s, dict):
+                    title = s.get("title", "")
+                    desc = s.get("description", "")
+                    lines.append(f"<li><strong>{self._escape_html(title)}</strong>: {self._escape_html(desc)}</li>")
+                else:
+                    lines.append(f"<li>{self._escape_html(str(s))}</li>")
+            lines.append("</ul>")
+            parts.append("\n".join(lines))
+
+        # 不足
+        weaknesses = ai_summary.get("weaknesses", [])
+        if weaknesses:
+            lines = ["<h3>不足</h3><ul>"]
+            for w in weaknesses:
+                if isinstance(w, dict):
+                    title = w.get("title", "")
+                    desc = w.get("description", "")
+                    impact = w.get("impact", "")
+                    lines.append(f"<li><strong>{self._escape_html(title)}</strong>: {self._escape_html(desc)}" +
+                                 (f" (影响: {self._escape_html(impact)})" if impact else "") + "</li>")
+                else:
+                    lines.append(f"<li>{self._escape_html(str(w))}</li>")
+            lines.append("</ul>")
+            parts.append("\n".join(lines))
+
+        # 建议
+        recommendations = ai_summary.get("recommendations", [])
+        if recommendations:
+            lines = ["<h3>建议</h3>", '<table><tr><th>优先级</th><th>建议</th><th>预期收益</th></tr>']
+            priority_map = {"high": "高", "medium": "中", "low": "低"}
+            for r in recommendations:
+                if isinstance(r, dict):
+                    p = priority_map.get(r.get("priority", ""), r.get("priority", ""))
+                    content = r.get("content", "")
+                    benefit = r.get("expected_benefit", "")
+                    lines.append(f"<tr><td>{p}</td><td>{self._escape_html(content)}</td><td>{self._escape_html(benefit)}</td></tr>")
+            lines.append("</table>")
+            parts.append("\n".join(lines))
+
+        # 观察
+        observations = ai_summary.get("notable_observations", [])
+        isolated = ai_structural.get("isolated_items", [])
+        cycles = ai_structural.get("cycles", [])
+
+        obs_items = []
+        for obs in observations:
+            if isinstance(obs, dict):
+                obs_type = obs.get("type", "")
+                obs_note = obs.get("note", "")
+                obs_items.append(f"<li><strong>{self._escape_html(obs_type)}</strong>: {self._escape_html(obs_note)}</li>")
+        if isolated:
+            obs_items.append(f"<li><strong>孤立 items</strong>: {', '.join(isolated[:5])}</li>")
+        if cycles:
+            for cycle in cycles[:3]:
+                obs_items.append(f"<li><strong>循环依赖</strong>: {' &rarr; '.join(cycle)}</li>")
+
+        if obs_items:
+            parts.append("<h3>补充观察</h3><ul>" + "\n".join(obs_items) + "</ul>")
+
+        return "\n".join(parts) if parts else ""
+
     def _generate_css(self) -> str:
         """生成 CSS 样式"""
         return '''
@@ -1303,15 +1569,67 @@ class ReporterAgent(BaseAgent):
             margin: 0;
             padding-left: 20px;
         }
+
+        /* AI 分析专用样式 */
+        .ai-item-card {
+            background: #fff;
+            border: 1px solid #e9ecef;
+            border-radius: 8px;
+            padding: 15px 20px;
+            margin: 12px 0;
+        }
+        .ai-item-card h5 {
+            color: var(--dark);
+            font-size: 16px;
+            margin: 0 0 10px;
+        }
+        .ai-issue-badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            margin-right: 6px;
+        }
+        .ai-issue-badge.critical { background: #fde8e8; color: #e74c3c; }
+        .ai-issue-badge.major { background: #fff3e0; color: #e67e22; }
+        .ai-issue-badge.minor { background: #e8f5e9; color: #2ecc71; }
+        .ai-evidence-list {
+            list-style: none;
+            padding: 0;
+            margin: 8px 0 0;
+        }
+        .ai-evidence-list li {
+            font-size: 13px;
+            color: var(--gray);
+            padding: 3px 0;
+            padding-left: 16px;
+            position: relative;
+        }
+        .ai-evidence-list li::before {
+            content: "-";
+            position: absolute;
+            left: 0;
+        }
+        .ai-cross-domain-link {
+            background: #f8f9fa;
+            padding: 8px 12px;
+            border-radius: 6px;
+            margin: 4px 0;
+            font-size: 14px;
+        }
 '''
     
-    def _generate_js(self, architecture_data: dict, workflow_details: dict, statistics: dict, workflow_jobs: dict) -> str:
+    def _generate_js(self, architecture_data: dict, workflow_details: dict, statistics: dict, workflow_jobs: dict, ai_summary: dict | None = None) -> str:
         """生成 JavaScript 脚本"""
+        ai_scores = (ai_summary or {}).get("scores", {})
         return f'''
         const architectureData = {json.dumps(architecture_data, ensure_ascii=False)};
         const workflowDetails = {json.dumps(workflow_details, ensure_ascii=False)};
         const statistics = {json.dumps(statistics, ensure_ascii=False)};
         const workflowJobs = {json.dumps(workflow_jobs, ensure_ascii=False)};
+        const aiScores = {json.dumps(ai_scores, ensure_ascii=False)};
         
         let activeNodeId = null;
         let pendingJumpLabel = null;
@@ -1951,6 +2269,47 @@ class ReporterAgent(BaseAgent):
                         responsive: true,
                         maintainAspectRatio: false,
                         indexAxis: 'y',
+                        plugins: {{
+                            legend: {{ display: false }}
+                        }}
+                    }}
+                }});
+            }}
+
+            // AI 评分雷达图
+            const radarCtx = document.getElementById('chart-ai-scores');
+            if (radarCtx && aiScores && Object.keys(aiScores).length > 0) {{
+                const dimNames = {{
+                    "architecture_design": "架构设计",
+                    "modularity": "模块化",
+                    "documentation": "文档覆盖",
+                    "reusability": "复用性",
+                    "maintainability": "可维护性"
+                }};
+                const labels = Object.keys(aiScores).map(k => dimNames[k] || k);
+                const data = Object.values(aiScores).map(v => typeof v === 'object' ? (v.score || 0) : v);
+                new Chart(radarCtx, {{
+                    type: 'radar',
+                    data: {{
+                        labels: labels,
+                        datasets: [{{
+                            label: '评分',
+                            data: data,
+                            backgroundColor: 'rgba(155, 89, 182, 0.2)',
+                            borderColor: '#9b59b6',
+                            pointBackgroundColor: '#9b59b6',
+                        }}]
+                    }},
+                    options: {{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {{
+                            r: {{
+                                min: 0,
+                                max: 10,
+                                ticks: {{ stepSize: 2 }}
+                            }}
+                        }},
                         plugins: {{
                             legend: {{ display: false }}
                         }}
