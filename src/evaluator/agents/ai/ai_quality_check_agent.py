@@ -131,7 +131,7 @@ class AIQualityCheckAgent(BaseAgent):
                 if not path_match:
                     invalid.append({"item": card["name"], "reason": "missing_file", "evidence": ev_str})
                     continue
-                file_path = path_match.group(1).strip(".")
+                file_path = path_match.group(1).lstrip("/")
                 if root and not (root / file_path).exists():
                     invalid.append({"item": card["name"], "reason": "file_not_found", "evidence": ev_str})
         ratio = len(invalid) / total if total else 0

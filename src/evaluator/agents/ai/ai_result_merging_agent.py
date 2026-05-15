@@ -87,10 +87,9 @@ class AIResultMergingAgent(BaseAgent):
         ai_data = state.get("ai_data") or {}
 
         # Collect all successful batch responses
-        all_responses = []
-        for batch in batch_outputs.get("batches", []):
+        for batch_idx, batch in enumerate(batch_outputs.get("batches", [])):
             if batch.get("success") and batch.get("response"):
-                all_responses.append(batch["response"])
+                all_responses.append((batch_idx, batch["response"]))
 
         # Extract per-item analyses
         items = ai_data.get("items", [])
@@ -99,18 +98,22 @@ class AIResultMergingAgent(BaseAgent):
         summary_cards = []
         detailed_analyses = {}
 
-        for response in all_responses:
+        for batch_idx, response in all_responses:
             # Parse items from batch response
             # Items are separated by ## {item_name} headers
-            item_sections = self._split_into_items(response)
+            item_sections = self._split_into_items(response, batch_idx)
 
+            matched = 0
+            skipped_mismatch = []
             for item_name, content in item_sections.items():
                 if item_name not in item_names:
+                    skipped_mismatch.append(item_name)
                     continue
                 if item_name in detailed_analyses:
                     continue  # Skip duplicates
 
                 detailed_analyses[item_name] = content
+                matched += 1
 
                 # Extract summary card
                 card = {
@@ -122,6 +125,9 @@ class AIResultMergingAgent(BaseAgent):
                     "detail_markdown": _extract_section(content, "详细分析") or _extract_section(content, "架构设计约束"),
                 }
                 summary_cards.append(card)
+
+            print(f"  [AIMerge] Batch {batch_idx}: 解析 {len(item_sections)} 个, 匹配 {matched} 个"
+                  + (f", 名称不匹配跳过: {skipped_mismatch[:3]}" if skipped_mismatch else ""))
 
         # Build assembled data
         assembled = {
@@ -141,11 +147,16 @@ class AIResultMergingAgent(BaseAgent):
             "ai_item_summary_cards": summary_cards,
         }
 
-    def _split_into_items(self, response: str) -> Dict[str, str]:
+    def _split_into_items(self, response: str, batch_idx: int = -1) -> Dict[str, str]:
         """将 batch 响应按 ## {item_name} 分割"""
         items = {}
         # Split by ## headers
         sections = re.split(r"^##\s+(.+)$", response, flags=re.MULTILINE)
+
+        # 诊断：打印响应前缀和分割结果
+        preview = response[:120].replace("\n", "\\n")
+        print(f"  [AIMerge] Batch {batch_idx} 响应前缀: {preview!r}")
+        print(f"  [AIMerge] Batch {batch_idx} ## 分割段数: {len(sections)} (期望奇数, 含前言)")
 
         # sections[0] is preamble, then alternating: name, content
         for i in range(1, len(sections), 2):
@@ -153,8 +164,12 @@ class AIResultMergingAgent(BaseAgent):
             # 规范化：去掉"（规范文档）"后缀和文件扩展名
             name = re.sub(r"[（(]\s*规范文档\s*[）)]", "", raw_name).strip()
             name = re.sub(r"\.(md|yaml|yml|json|toml)$", "", name, flags=re.IGNORECASE).strip()
+            # 去掉类型标注后缀，如"（claude_skill）"、"（claude_agent）"等
+            name = re.sub(r"[（(][^）)]*[）)]", "", name).strip()
             content = sections[i + 1].strip() if i + 1 < len(sections) else ""
             if name and content:
                 items[name] = f"## {raw_name}\n{content}"
+            elif name and not content:
+                print(f"  [AIMerge] Batch {batch_idx} 跳过空内容: {raw_name!r}")
 
         return items
