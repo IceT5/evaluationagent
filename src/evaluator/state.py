@@ -126,6 +126,8 @@ class EvaluatorState(TypedDict, total=False):
     review_metrics: Optional[Dict[str, Any]]
     prev_review_issue_signature: Optional[str]
     corrected_report: Optional[str]
+    cicd_review_result: Optional[Dict]    # CICD 审查子结果 {status, needs_retry, issues}
+    ai_review_result: Optional[Dict]      # AI 审查子结果 {status, needs_retry, issues}
     fix_result: Optional[Dict]
     fix_attempt_count: int
     interactive_mode: Optional[bool]    # 是否允许交互：Studio 默认 False，其它入口默认 True，可被环境变量覆盖

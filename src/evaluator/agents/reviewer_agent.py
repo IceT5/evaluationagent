@@ -61,11 +61,13 @@ class ReviewerAgent(BaseAgent):
     def describe(cls) -> AgentMeta:
         return AgentMeta(
             name="ReviewerAgent",
-            description="验证报告的准确性和完整性，决定是否需要重试",
+            description="验证报告的准确性和完整性，支持 CICD + AI 双重检查",
             category="analysis",
-            inputs=["cicd_analysis", "project_path", "cicd_report_md"],
-            outputs=["review_result", "review_issues", "corrected_report"],
-            dependencies=["CICDAgent"],
+            inputs=["cicd_analysis", "project_path", "cicd_report_md",
+                    "ai_report_md", "ai_data", "ai_assembled_data", "ai_organized_domain_details"],
+            outputs=["review_result", "review_issues", "corrected_report",
+                     "cicd_review_result", "ai_review_result"],
+            dependencies=["CICDAgent", "AIAgent"],
         )
 
     def __init__(self, llm: Optional[LLMClient] = None):
@@ -107,7 +109,73 @@ class ReviewerAgent(BaseAgent):
         project_path = state.get("project_path") or ""
         errors = state.get("errors", [])
         section_assignment_result = state.get("section_assignment_result") or {}
-        
+
+        has_cicd = bool(state.get("cicd_report_md"))
+        has_ai = bool(state.get("ai_report_md"))
+
+        print(f"\n{'='*50}")
+        print("  报告验证")
+        print(f"{'='*50}")
+        print(f"  检查范围: CICD={'是' if has_cicd else '否'}, AI={'是' if has_ai else '否'}")
+
+        # ========== CICD 审查（现有逻辑） ==========
+        cicd_result = {}
+        if has_cicd:
+            cicd_result = self._run_cicd_review(state, cicd_analysis, project_path, errors, section_assignment_result)
+        else:
+            cicd_result = {
+                "review_result": {"status": "skipped", "decision": "pass"},
+                "review_issues": [],
+                "review_metrics": {},
+                "prev_review_issue_signature": "",
+                "review_retry_count": state.get("review_retry_count", 0),
+            }
+
+        cicd_review_result = self._extract_cicd_review_result(cicd_result, state)
+
+        # ========== AI 审查（新增） ==========
+        ai_review_result = None
+        if has_ai:
+            print("\n--- AI 报告审查 ---")
+            ai_review_result = self._review_ai_report(state)
+
+        # ========== 合并结果 ==========
+        merged_review_result = self._merge_review_results(
+            cicd_result.get("review_result"), cicd_review_result, ai_review_result
+        )
+
+        ai_issues = ai_review_result.get("issues", []) if ai_review_result else []
+        all_issues = cicd_result.get("review_issues", []) + ai_issues
+
+        fixed_ai_report = ai_review_result.get("fixed_ai_report_md") if ai_review_result else None
+
+        print(f"\n{'='*50}")
+        print(f"  验证结果: {merged_review_result.get('status', 'unknown')}")
+        if ai_review_result:
+            print(f"  AI 审查: {ai_review_result.get('status', 'unknown')}, needs_retry={ai_review_result.get('needs_retry')}")
+        print(f"{'='*50}")
+
+        result = {
+            **cicd_result,
+            "review_result": merged_review_result,
+            "review_issues": all_issues,
+            "cicd_review_result": cicd_review_result,
+            "ai_review_result": ai_review_result,
+        }
+        if fixed_ai_report:
+            result["ai_report_md"] = fixed_ai_report
+
+        return {**state, **result}
+
+    def _run_cicd_review(
+        self,
+        state: Dict[str, Any],
+        cicd_analysis: dict,
+        project_path: str,
+        errors: list,
+        section_assignment_result: dict,
+    ) -> dict:
+        """CICD 报告审查（原 run() 的核心逻辑，不改动）"""
         ci_data_path = cicd_analysis.get("ci_data_path")
         if not ci_data_path:
             cicd_path = Path(project_path) / "cicd" / "ci_data.json"
@@ -122,83 +190,69 @@ class ReviewerAgent(BaseAgent):
         if not arch_json_path:
             cicd_path = Path(project_path) / "cicd" / "architecture.json"
             arch_json_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "architecture.json")
-        
-        print(f"\n{'='*50}")
-        print("  报告验证")
-        print(f"{'='*50}")
-        
+
         if not Path(report_path).exists():
             print(f"  ⚠️ 未找到报告文件: {report_path}")
             return {
-                **state,
                 "review_result": {"status": "error", "message": "报告文件不存在"},
                 "review_issues": [],
                 "errors": errors + ["报告文件不存在"],
             }
-        
+
         try:
-            print("\n[1/6] 加载数据...")
+            print("\n[CICD 1/6] 加载数据...")
             ci_data = self._load_ci_data(ci_data_path)
             report = self._load_report(report_path)
-            
+
             if not ci_data:
                 return {
-                    **state,
                     "review_result": {"status": "error", "message": "无法加载 CI 数据"},
                     "review_issues": [],
                     "errors": errors + ["CI 数据加载失败"],
                 }
-            
+
             print(f"  工作流数: {len(ci_data.get('workflows', {}))}")
             print(f"  脚本数: {len(ci_data.get('scripts', []))}")
-            
-            print("\n[2/6] 构建真实数据集合...")
+
+            print("\n[CICD 2/6] 构建真实数据集合...")
             ground_truth = self._build_ground_truth(ci_data)
             print(f"  真实工作流: {len(ground_truth.workflows)}")
             print(f"  真实 Job: {sum(len(j) for j in ground_truth.jobs.values())}")
-            
-            # 动态获取触发类型
+
             valid_triggers = self._extract_valid_triggers(ci_data)
             print(f"  触发类型: {', '.join(sorted(valid_triggers))}")
-            
-            print("\n[3/6] 提取报告中的实体...")
+
+            print("\n[CICD 3/6] 提取报告中的实体...")
             claimed = self._extract_claimed(report, ground_truth, ci_data, section_assignment_result)
             print(f"  声称工作流: {len(claimed.workflows)}")
             print(f"  声称 Job: {sum(len(j) for j in claimed.jobs.values())}")
-            print(f"  (使用正则统计，不依赖 LLM)")
-            
-            print("\n[4/7] 双向验证...")
+
+            print("\n[CICD 4/7] 双向验证...")
             workflow_index_map = self._build_assignment_workflow_index_map(section_assignment_result or {})
             accuracy_issues = self._bidirectional_validate(ground_truth, claimed, report, workflow_index_map)
             print(f"  发现 {len(accuracy_issues)} 个准确性问题")
 
-            print("\n[5/7] 完整性检查...")
+            print("\n[CICD 5/7] 完整性检查...")
             completeness_issues = self._validate_completeness(report, ground_truth, claimed, section_assignment_result)
             print(f"  发现 {len(completeness_issues)} 个完整性问题")
 
-            print("\n[6/7] 验证 Markdown 结构...")
+            print("\n[CICD 6/7] 验证 Markdown 结构...")
             markdown_issues = self._validate_markdown_structure(report, ground_truth, section_assignment_result)
             print(f"  发现 {len(markdown_issues)} 个结构问题")
 
-            print("\n[7/7] 策略决策...")
+            print("\n[CICD 7/7] 策略决策...")
             all_issues = accuracy_issues + completeness_issues + markdown_issues
 
             result = self._classify_and_process(
                 all_issues, ground_truth, claimed, state.get("review_retry_count", 0), state
             )
-            
-            print(f"\n{'='*50}")
-            print(f"  验证结果: {result.get('review_result', {}).get('status', 'unknown')}")
-            print(f"{'='*50}")
-            
-            return {**state, **result}
-            
+            return result
+
         except Exception as e:
-            print(f"  ❌ 验证过程出错: {e}")
+            print(f"  ❌ CICD 验证过程出错: {e}")
             import traceback
             traceback.print_exc()
             return {
-                **state,
                 "review_result": {"status": "error", "message": str(e)},
                 "review_issues": [],
                 "errors": errors + [f"验证过程出错: {str(e)}"],
@@ -997,6 +1051,192 @@ class ReviewerAgent(BaseAgent):
                 msg = issue.get("message", str(issue))
                 print(f"  [{i}] {issue.get('type', 'unknown')}: {msg}")
             print()
+
+    # ========== AI 审查方法 ==========
+
+    def _review_ai_report(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """AI 报告确定性检查（no LLM）
+
+        检查项：
+        1. 证据路径虚构（critical）→ fix
+        2. Item 覆盖率（incomplete）
+        3. 核心字段缺失率（incomplete）
+        4. 域映射遗漏（incomplete）
+        """
+        issues = []
+        report_md = state.get("ai_report_md", "")
+        ai_data = state.get("ai_data") or {}
+        project_path = state.get("project_path") or ""
+        storage_dir = state.get("storage_dir") or ""
+
+        base_dir = storage_dir if storage_dir else project_path
+
+        # 1. 证据路径虚构检查
+        fixed_report = self._fix_ai_evidence_paths(state, base_dir, issues)
+
+        # 2. Item 覆盖率
+        ai_items = ai_data.get("items", [])
+        item_names = {item.get("name", "") for item in ai_items if item.get("name")}
+        if item_names and report_md:
+            covered = {name for name in item_names if name in report_md}
+            coverage = len(covered) / len(item_names)
+            print(f"  Item 覆盖率: {coverage:.0%} ({len(covered)}/{len(item_names)})")
+            if coverage < 0.5:
+                missing = item_names - covered
+                issues.append({
+                    "severity": "incomplete",
+                    "type": "ai_item_coverage_low",
+                    "message": f"AI 报告 Item 覆盖率仅 {coverage:.0%}，缺少: {sorted(list(missing))[:5]}",
+                })
+        else:
+            coverage = 1.0
+
+        # 3. 核心字段缺失率（responsibility 为空）
+        assembled = state.get("ai_assembled_data") or {}
+        summary_cards = assembled.get("summary_cards", [])
+        if summary_cards:
+            empty_resp = [c for c in summary_cards if not c.get("responsibility")]
+            empty_rate = len(empty_resp) / len(summary_cards)
+            print(f"  核心字段缺失率: {empty_rate:.0%} ({len(empty_resp)}/{len(summary_cards)})")
+            if empty_rate > 0.3:
+                issues.append({
+                    "severity": "incomplete",
+                    "type": "ai_analysis_incomplete",
+                    "message": f"{len(empty_resp)}/{len(summary_cards)} 个 Item 缺少职责描述",
+                })
+
+        # 4. 域映射遗漏
+        organized = state.get("ai_organized_domain_details") or {}
+        unmapped = organized.get("unmapped_items", [])
+        total_items = len(item_names) if item_names else len(summary_cards)
+        if unmapped and total_items > 0:
+            unmapped_rate = len(unmapped) / total_items
+            print(f"  域映射遗漏率: {unmapped_rate:.0%} ({len(unmapped)}/{total_items})")
+            if unmapped_rate > 0.3:
+                issues.append({
+                    "severity": "incomplete",
+                    "type": "ai_domain_mapping_incomplete",
+                    "message": f"未映射 Item 占比 {unmapped_rate:.0%}: {unmapped[:5]}",
+                })
+
+        # 决策
+        critical_count = sum(1 for i in issues if i.get("severity") == "critical")
+        incomplete_count = sum(1 for i in issues if i.get("severity") == "incomplete")
+        needs_retry = critical_count > 0 or incomplete_count >= 2
+
+        if not issues:
+            status = "passed"
+            print("  AI 报告审查通过")
+        elif critical_count > 0:
+            status = "critical"
+            print(f"  [CRITICAL] AI 审查发现 {critical_count} 个 critical 问题")
+        else:
+            status = "incomplete"
+            print(f"  [INCOMPLETE] AI 审查发现 {incomplete_count} 个 incomplete 问题")
+
+        retry_reason = None
+        if needs_retry:
+            reasons = [i.get("message", "") for i in issues]
+            retry_reason = "; ".join(reasons[:2])
+
+        return {
+            "status": status,
+            "needs_retry": needs_retry,
+            "issues": issues,
+            "retry_reason": retry_reason,
+            "fixed_ai_report_md": fixed_report,
+        }
+
+    def _fix_ai_evidence_paths(self, state: Dict[str, Any], base_dir: str, issues: list) -> Optional[str]:
+        """检查并删除虚构的证据路径，返回修改后的报告（或 None）"""
+        organized = state.get("ai_organized_domain_details") or {}
+        report_md = state.get("ai_report_md", "")
+        if not organized or not report_md:
+            return None
+
+        fabricated_paths = []
+
+        for domain in organized.get("domains", []):
+            for item in domain.get("items", []):
+                evidence = item.get("evidence", [])
+                if not isinstance(evidence, list):
+                    continue
+                valid_evidence = []
+                for ev in evidence:
+                    if not isinstance(ev, str):
+                        valid_evidence.append(ev)
+                        continue
+                    # 提取路径部分（证据可能是 "path/to/file:10-20" 格式）
+                    ev_path = ev.split(":")[0].strip()
+                    if not ev_path:
+                        valid_evidence.append(ev)
+                        continue
+                    # 检查路径是否存在
+                    full_path = Path(base_dir) / ev_path
+                    if full_path.exists():
+                        valid_evidence.append(ev)
+                    else:
+                        fabricated_paths.append(ev)
+                if len(valid_evidence) < len(evidence):
+                    item["evidence"] = valid_evidence
+
+        if fabricated_paths:
+            issues.append({
+                "severity": "critical",
+                "type": "ai_evidence_fabricated",
+                "message": f"发现 {len(fabricated_paths)} 条虚构证据路径: {fabricated_paths[:3]}",
+            })
+            print(f"  [CRITICAL] 虚构证据路径 ({len(fabricated_paths)} 条): {fabricated_paths[:3]}")
+
+            # 从报告中删除虚构路径
+            fixed = report_md
+            for fp in fabricated_paths:
+                # 删除 "- path" 格式的证据行
+                fixed = re.sub(rf'^- {re.escape(fp)}$\n?', '', fixed, flags=re.MULTILINE)
+            return fixed
+
+        return None
+
+    def _extract_cicd_review_result(self, cicd_result: dict, state: dict) -> dict:
+        """从 CICD 审查结果中提取 cicd_review_result 子结果"""
+        review_result = cicd_result.get("review_result", {})
+        decision = review_result.get("decision", "pass")
+        return {
+            "status": review_result.get("status", "unknown"),
+            "needs_retry": decision == "retry",
+            "issues_count": review_result.get("issues_count", 0),
+            "retry_reason": review_result.get("retry_reason"),
+        }
+
+    def _merge_review_results(
+        self,
+        cicd_review_result_dict: Optional[dict],
+        cicd_sub: Optional[dict],
+        ai_sub: Optional[dict],
+    ) -> dict:
+        """合并 CICD 和 AI 审查结果为统一的 review_result.decision
+
+        优先级：fix > retry > pass
+        """
+        base = cicd_review_result_dict or {"status": "skipped", "decision": "pass"}
+
+        # CICD fix 保持
+        if base.get("decision") == "fix":
+            return base
+
+        # 检查是否需要重试
+        cicd_needs = cicd_sub.get("needs_retry", False) if cicd_sub else False
+        ai_needs = ai_sub.get("needs_retry", False) if ai_sub else False
+
+        if cicd_needs or ai_needs:
+            retry_reasons = []
+            if cicd_needs:
+                retry_reasons.append(f"CICD: {cicd_sub.get('retry_reason', '需重试')}")
+            if ai_needs:
+                retry_reasons.append(f"AI: {ai_sub.get('retry_reason', '需重试')}")
+            return {**base, "decision": "retry", "status": "retry", "retry_reason": "; ".join(retry_reasons)}
+
+        return base
     
     def _extract_section_by_lines(self, content: str, title_pattern: str) -> str:
         """使用行解析提取章节，不依赖正则"""
