@@ -111,8 +111,7 @@ class AIQualityCheckAgent(BaseAgent):
                     continue
                 file_path = path_match.group(1).strip(".")
                 if root and not (root / file_path).exists():
-                    # Not fatal - evidence might reference non-existent paths from the AI
-                    pass
+                    invalid.append({"item": card["name"], "reason": "file_not_found", "evidence": ev_str})
         ratio = len(invalid) / total if total else 0
         return {
             "invalid_evidence": invalid,
