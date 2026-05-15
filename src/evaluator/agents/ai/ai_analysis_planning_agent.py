@@ -46,15 +46,22 @@ class AIAnalysisPlanningAgent(BaseAgent):
 
         main_rounds = prompt_info.get("main_rounds", [])
         batch_files = prompt_info.get("batch_files", [])
+        batch_inputs = prompt_info.get("batch_inputs", [])
 
         print(f"  [AIPlanning] 生成 {len(main_rounds)} 轮 main + {len(batch_files)} 个 batch prompts")
+
+        # P0: Batch items 统计
+        total_items = sum(len(bi.get("items", [])) for bi in batch_inputs)
+        if batch_inputs:
+            avg_items = total_items / len(batch_inputs)
+            print(f"  [AIPlanning] Batch 统计: {len(batch_inputs)} 个 batch, 共 {total_items} 个 items (平均 {avg_items:.1f} 个/batch)")
 
         return {
             **state,
             "ai_main_rounds": main_rounds,
             "ai_main_system_prompt": prompt_info.get("main_system_prompt", ""),
             "ai_batch_files": batch_files,
-            "ai_batch_inputs": prompt_info.get("batch_inputs", []),
+            "ai_batch_inputs": batch_inputs,
             "ai_prompt_strategy": prompt_info.get("prompt_strategy", "multi_round_with_tool_use"),
             "ai_global_context": prompt_info.get("global_context", ""),
         }

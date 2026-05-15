@@ -304,6 +304,26 @@ class AILLMInvocationAgent(BaseAgent):
             status = "完成" if result.get("success") else "失败"
             print(f"  [AIInvoke] Batch {i+1}/{len(batch_inputs)} {status}")
 
+        # P0: Batch 执行统计
+        successful_batches = sum(1 for r in results if r.get("success", False))
+        failed_batches = len(results) - successful_batches
+        total_tool_calls = sum(r.get("tool_stats", {}).get("total_calls", 0) for r in results)
+        batches_with_tools = sum(1 for r in results if r.get("tool_stats", {}).get("total_calls", 0) > 0)
+
+        print(f"  [AIInvoke] Batch 执行完成: {successful_batches}/{len(batch_inputs)} 成功, {failed_batches} 失败")
+        if total_tool_calls > 0:
+            print(f"  [AIInvoke] Tool Use 统计: {batches_with_tools}/{len(batch_inputs)} 个批次, 共 {total_tool_calls} 次调用")
+
+            # 统计工具调用分布
+            tool_breakdown = {}
+            for r in results:
+                for tool_name, count in r.get("tool_stats", {}).get("tool_breakdown", {}).items():
+                    tool_breakdown[tool_name] = tool_breakdown.get(tool_name, 0) + count
+
+            if tool_breakdown:
+                breakdown_str = ', '.join(f'{k}:{v}' for k, v in sorted(tool_breakdown.items(), key=lambda x: x[1], reverse=True))
+                print(f"  [AIInvoke] 工具调用分布: {breakdown_str}")
+
         return {
             "batches": batches,
             "responses": all_responses,

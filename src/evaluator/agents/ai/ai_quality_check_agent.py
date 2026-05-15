@@ -62,6 +62,14 @@ class AIQualityCheckAgent(BaseAgent):
               f"证据: {evidence['passed']}, "
               f"需重试: {needs_retry}")
 
+        # P1: 详细统计
+        if coverage['missing_items']:
+            missing_count = len(coverage['missing_items'])
+            missing_preview = ', '.join(coverage['missing_items'][:5])
+            if missing_count > 5:
+                missing_preview += f" ... (共 {missing_count} 个)"
+            print(f"  [AICheck] 缺失 items: {missing_preview}")
+
         return {
             **state,
             "ai_quality_check_result": quality_result,
