@@ -767,6 +767,7 @@ class ReporterAgent(BaseAgent):
                 boundary = item.get("boundary", "")
                 issues = item.get("issues", [])
                 evidence = item.get("evidence", [])
+                detail_md = item.get("detail_markdown", "")
 
                 card_html = f'<div class="ai-item-card">'
                 card_html += f'<h5>{self._escape_html(item_name)}</h5>'
@@ -791,6 +792,9 @@ class ReporterAgent(BaseAgent):
                         if isinstance(ev, str):
                             card_html += f'<li>{self._escape_html(ev)}</li>'
                     card_html += '</ul>'
+
+                if detail_md:
+                    card_html += f'<div class="ai-detail-content">{self._md_to_html(detail_md)}</div>'
 
                 card_html += '</div>'
                 item_cards.append(card_html)
