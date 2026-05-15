@@ -70,6 +70,20 @@ class AIQualityCheckAgent(BaseAgent):
                 missing_preview += f" ... (共 {missing_count} 个)"
             print(f"  [AICheck] 缺失 items: {missing_preview}")
 
+        if not evidence["passed"]:
+            invalid = evidence["invalid_evidence"]
+            print(f"  [AICheck] 证据无效: {len(invalid)} 条 (无效率 {evidence['invalid_ratio']:.0%} > 20%)")
+            for item in invalid[:5]:
+                print(f"    - [{item['item']}] {item['reason']}: {item['evidence'][:80]}")
+            if len(invalid) > 5:
+                print(f"    ... 共 {len(invalid)} 条无效证据")
+
+        if not sections["passed"]:
+            incomplete = sections["incomplete_items"]
+            print(f"  [AICheck] 不完整 items: {len(incomplete)} 个 (不完整率 {sections['incomplete_ratio']:.0%} > 30%)")
+            for item in incomplete[:3]:
+                print(f"    - [{item['item_name']}] 缺失: {', '.join(item['missing'])}")
+
         return {
             **state,
             "ai_quality_check_result": quality_result,

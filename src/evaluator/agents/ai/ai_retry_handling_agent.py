@@ -89,6 +89,22 @@ class AIRetryHandlingAgent(BaseAgent):
         status = "重试" if requested and not exhausted else ("耗尽" if exhausted else "通过")
         print(f"  [AIRetry] 状态: {status} (attempt {attempt_count}/{max_retries})")
 
+        if requested:
+            ev = quality_result.get("evidence", {})
+            cov = quality_result.get("coverage", {})
+            sec = quality_result.get("sections", {})
+            if not ev.get("passed", True):
+                print(f"  [AIRetry] 原因: 证据无效率 {ev.get('invalid_ratio', 0):.0%} > 20%")
+            if not cov.get("passed", True):
+                print(f"  [AIRetry] 原因: 覆盖率 {cov.get('coverage', 0):.0%} < 80%")
+            if not sec.get("passed", True):
+                print(f"  [AIRetry] 原因: 不完整率 {sec.get('incomplete_ratio', 0):.0%} > 30%")
+            if trigger_source == "batch_input_incomplete":
+                print(f"  [AIRetry] 原因: batch 输入不完整")
+
+        if requested and not exhausted:
+            print(f"  [AIRetry] 下次配额: {ai_tool_quota}/item")
+
         return {
             **state,
             "ai_retry_result": retry_result,

@@ -374,6 +374,13 @@ class LLMClient:
                         "result_size": len(result),
                     })
 
+                    # 打印工具调用日志
+                    args_preview = ", ".join(
+                        f"{k}={str(v)[:40]!r}" if len(str(v)) > 40 else f"{k}={v!r}"
+                        for k, v in list(tool_args.items())[:3]
+                    )
+                    print(f"    [Tool] {tool_name}({args_preview}) → {len(result)} chars")
+
                     # 添加工具结果到消息历史
                     from langchain_core.messages import ToolMessage
                     messages.append(ToolMessage(

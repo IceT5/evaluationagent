@@ -340,6 +340,14 @@ class AILLMInvocationAgent(BaseAgent):
         items_in_batch = batch_input.get("items", [])
         total_items = len(items_in_batch)
 
+        # 打印 batch 开始日志
+        item_names = [i.get("name", "?") if isinstance(i, dict) else str(i) for i in items_in_batch]
+        preview = ', '.join(item_names[:4])
+        if len(item_names) > 4:
+            preview += f" ... ({len(item_names)} 个)"
+        batch_idx = batch_input.get("batch_index", "?")
+        print(f"  [AIInvoke] Batch {batch_idx} 开始: [{preview}]")
+
         # Add retry hint to prompt
         if retry_hint:
             hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
@@ -369,15 +377,17 @@ class AILLMInvocationAgent(BaseAgent):
                 "tool_breakdown": {},
             }
             for call in tool_call_history:
-                tool_name = call.get("tool_name", "unknown")
+                tool_name = call.get("tool", "unknown")
                 stats["tool_breakdown"][tool_name] = stats["tool_breakdown"].get(tool_name, 0) + 1
 
+            print(f"  [AIInvoke] Batch {batch_idx} 完成: {len(tool_call_history)} 次工具调用, 响应 {len(response)} chars")
             return {
                 "success": True,
                 "response": response,
                 "tool_stats": stats,
             }
         except Exception as e:
+            print(f"  [AIInvoke] Batch {batch_idx} 失败: {e}")
             return {
                 "success": False,
                 "response": "",
