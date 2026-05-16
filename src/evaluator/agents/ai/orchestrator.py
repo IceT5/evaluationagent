@@ -190,12 +190,16 @@ class AIOrchestrator(BaseAgent):
     @staticmethod
     def _fail_finalize(state: Dict) -> Dict[str, Any]:
         """失败终止节点"""
+        retry_count = state.get("ai_retry_count", 0)
+        errors = list(state.get("errors") or [])
+        errors.append(f"AIAnalysis: check 重试耗尽 ({retry_count} 次)，退出子图")
         return {
             **state,
             "ai_report_md": None,
             "ai_analysis_summary": {
                 "status": "failed",
                 "item_count": state.get("ai_item_count", 0),
-                "retry_count": state.get("ai_retry_count", 0),
+                "retry_count": retry_count,
             },
+            "errors": errors,
         }

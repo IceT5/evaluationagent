@@ -173,7 +173,8 @@ class EvaluatorState(TypedDict, total=False):
     cicd_retry_issues: List[Dict]
     cicd_retry_count: int
     cicd_existing_report: Optional[str]
-    
+    cicd_reviewer_retry_count: int
+
     # ========== Review 重试控制 ==========
     review_retry_count: int
     

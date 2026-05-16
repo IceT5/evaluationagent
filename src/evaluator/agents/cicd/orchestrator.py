@@ -246,6 +246,9 @@ class CICDOrchestrator(BaseAgent):
     @staticmethod
     def _fail_finalize(state: Dict[str, Any]) -> Dict[str, Any]:
         """子图失败终止节点：确保 cicd_analysis 始终被设置"""
+        retry_count = state.get("cicd_retry_count", 0)
+        errors = list(state.get("errors") or [])
+        errors.append(f"CICDAnalysis: check 重试耗尽 ({retry_count} 次)，退出子图")
         return {
             **state,
             "cicd_analysis": {
@@ -255,6 +258,7 @@ class CICDOrchestrator(BaseAgent):
                 "report_path": state.get("cicd_report_md"),
                 "architecture_json_path": state.get("architecture_json_path"),
             },
+            "errors": errors,
         }
 
     def _route_after_retry(self, state: Dict[str, Any]) -> Literal["invoke", "fail"]:

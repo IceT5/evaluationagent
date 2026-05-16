@@ -406,17 +406,15 @@ def _create_validate_node(agent, studio_mode: bool = False):
 def _create_cicd_node(agent, studio_mode: bool = False):
     """创建 CICDAgent 节点"""
     def node(state: EvaluatorState) -> EvaluatorState:
-        from evaluator.core.routes import prepare_cicd_retry
+        from evaluator.core.routes import prepare_cicd_reviewer_retry
         state = _ensure_interactive_mode(state, studio_mode=studio_mode)
 
-        retry_mode = state.get("cicd_retry_mode")
-        retry_result = state.get("cicd_retry_result") or {}
-        print(f"  [CICD Node] cicd_retry_mode={retry_mode}, retry_requested={retry_result.get('requested', False)}")
-
-        if retry_mode or retry_result.get("requested"):
-            retry_updates = prepare_cicd_retry(state)
-            print(f"  [CICD Node] prepare_cicd_retry: retry_mode={retry_updates.get('retry_mode')}, issues={len(retry_updates.get('retry_issues', []))}")
+        cicd_review = state.get("cicd_review_result") or {}
+        if cicd_review.get("needs_retry"):
+            retry_updates = prepare_cicd_reviewer_retry(state)
             state = {**state, **retry_updates}
+        else:
+            state = {**state, "cicd_retry_count": 0}
 
         result = agent.safe_run(state)
         return result
@@ -434,6 +432,7 @@ def _create_ai_node(agent, studio_mode: bool = False):
             retry_updates = prepare_ai_retry(state)
             state = {**state, **retry_updates}
 
+        state = {**state, "ai_retry_count": 0}
         result = agent.safe_run(state)
         return result
     return node

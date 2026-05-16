@@ -106,7 +106,8 @@ class CICDAgent(BaseAgent):
                 # 创建包含architecture_json_path的新state（不修改原state）
                 state_with_path = {
                     **state,
-                    "architecture_json_path": architecture_json_path
+                    "architecture_json_path": architecture_json_path,
+                    "cicd_retry_count": 0,
                 }
                 
                 # 直接调用子图 invoke（Studio 可展开查看内部 9 个子节点）
@@ -116,14 +117,7 @@ class CICDAgent(BaseAgent):
                 else:
                     result_state = orchestrator.safe_run(state_with_path)
                 
-                # 仅在统一 retry 语义明确要求 full_cicd / rerun_multi_round 时才继续外层循环
-                retry_result = result_state.get("cicd_retry_result", {})
-                if retry_result.get("requested") and retry_result.get("retry_mode") in {"full_cicd", "rerun_multi_round"}:
-                    retry_reason = retry_result.get("retry_reason", "未知原因")
-                    print(f"  [CICDAgent] 检测到需要完全重试: {retry_reason}")
-                    continue
-                
-                # 成功或不需要重试
+                # 子图正常完成（无论成功或 check 耗尽），退出外层循环
                 break
                 
             except InterruptException:

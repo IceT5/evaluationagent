@@ -237,10 +237,10 @@ def decide_next_action(state: EvaluatorState) -> str:
 @traceable()
 def prepare_cicd_retry(state: EvaluatorState) -> Dict[str, Any]:
     """准备 CI/CD 重试的状态更新
-    
+
     由 CICDAgent 在重试前调用，更新重试相关状态。
     统一字段名供 CICDOrchestrator 和 RetryHandlingAgent 使用。
-    
+
     Returns:
         状态更新字典
     """
@@ -256,6 +256,16 @@ def prepare_cicd_retry(state: EvaluatorState) -> Dict[str, Any]:
         "cicd_existing_report": existing_report,
         "cicd_retry_mode": retry_mode,
         "cicd_retry_count": retry_count,
+    }
+
+
+@traceable(name="prepare_cicd_reviewer_retry", run_type="chain", tags=['router', 'cicd_retry'])
+def prepare_cicd_reviewer_retry(state: EvaluatorState) -> Dict[str, Any]:
+    """准备 reviewer 触发的 CICD 外层重试参数（独立于子图内部 check 计数器）"""
+    retry_count = state.get("cicd_reviewer_retry_count", 0)
+    return {
+        "cicd_reviewer_retry_count": retry_count + 1,
+        "cicd_retry_count": 0,
     }
 
 
@@ -313,32 +323,32 @@ def route_intent(state: EvaluatorState) -> Literal[
 @traceable(name="route_error", run_type="chain", tags=['router', 'error'])
 def route_error(state: EvaluatorState) -> Literal["retry", "recover", "end"]:
     """错误处理后的路由
-    
+
     根据错误类型决定下一步：
     - retry: 可恢复错误，返回上一步重试
     - recover: 错误已处理，继续执行
     - end: 致命错误，终止流程
-    
+
     Args:
         state: 当前状态，包含 errors, error_recoverable
-    
+
     Returns:
         下一个节点名称
     """
     errors = state.get("errors", [])
     error_recoverable = state.get("error_recoverable", False)
-    
+
     if not errors:
-        return "recover"
-    
+        return "end"
+
     fatal_errors = [e for e in errors if _is_fatal_error(e)]
-    
+
     if fatal_errors:
         return "end"
-    
+
     if error_recoverable:
         return "retry"
-    
+
     return "end"
 
 
@@ -408,12 +418,12 @@ def route_after_reviewer(state: EvaluatorState) -> Literal["report_fix_apply", "
         cicd_needs_retry = state.get("cicd_review_result", {}).get("needs_retry", False)
         ai_needs_retry = state.get("ai_review_result", {}).get("needs_retry", False)
 
-        cicd_retry_count = state.get("cicd_retry_count", 0)
+        cicd_reviewer_retry_count = state.get("cicd_reviewer_retry_count", 0)
         ai_reviewer_retry_count = state.get("ai_reviewer_retry_count", 0)
 
-        if cicd_needs_retry and cicd_retry_count < 2:
+        if cicd_needs_retry and cicd_reviewer_retry_count < 3:
             return "cicd"
-        if ai_needs_retry and ai_reviewer_retry_count < 2:
+        if ai_needs_retry and ai_reviewer_retry_count < 3:
             return "ai"
 
     return "reporter"
@@ -477,15 +487,18 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
 
     轻量汇总，不做 LLM 调用或复杂计算。
     """
-    cicd_completed = state.get("cicd_report_md") is not None or state.get("cicd_analysis", {}).get("status") == "no_cicd"
-    ai_completed = state.get("ai_report_md") is not None or state.get("ai_item_count", 0) == 0
+    cicd_analysis = state.get("cicd_analysis") or {}
+    ai_summary = state.get("ai_analysis_summary") or {}
 
-    has_cicd = state.get("cicd_report_md") is not None
-    has_ai = state.get("ai_report_md") is not None
+    cicd_success = state.get("cicd_report_md") is not None
+    ai_success = state.get("ai_report_md") is not None
 
-    if has_cicd and has_ai:
+    cicd_completed = cicd_success or cicd_analysis.get("status") in ["no_cicd", "failed"]
+    ai_completed = ai_success or state.get("ai_item_count", 0) == 0 or ai_summary.get("status") == "failed"
+
+    if cicd_success and ai_success:
         analysis_type = "both"
-    elif has_ai:
+    elif ai_success:
         analysis_type = "ai"
     else:
         analysis_type = "cicd"
@@ -496,26 +509,33 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
             "cicd": {
                 "run": state.get("run_cicd", True),
                 "completed": cicd_completed,
+                "success": cicd_success,
                 "retry_count": state.get("cicd_retry_count", 0),
             },
             "ai": {
                 "run": state.get("run_ai", True),
                 "completed": ai_completed,
+                "success": ai_success,
                 "retry_count": state.get("ai_retry_count", 0),
             },
             "any_completed": cicd_completed or ai_completed,
-            "both_completed": cicd_completed and ai_completed,
         },
     }
 
 
 @traceable(name="route_after_finalize", run_type="chain", tags=['router', 'finalize'])
 def route_after_finalize(state: EvaluatorState) -> Literal["reviewer", "error_handler"]:
-    """finalize 后的路由"""
+    """finalize 后的路由 — 混合策略：用户期望的分析必须成功"""
     overall = state.get("overall_status", {})
-    if not overall.get("any_completed", False):
-        return "error_handler"
-    return "reviewer"
+    cicd_status = overall.get("cicd", {})
+    ai_status = overall.get("ai", {})
+
+    cicd_ok = not cicd_status.get("run", True) or cicd_status.get("success", False)
+    ai_ok = not ai_status.get("run", True) or ai_status.get("success", False)
+
+    if cicd_ok and ai_ok:
+        return "reviewer"
+    return "error_handler"
 
 
 @traceable(name="prepare_ai_retry", run_type="chain", tags=['router', 'ai_retry'])

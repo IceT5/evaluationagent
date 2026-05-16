@@ -1144,15 +1144,16 @@ class LLMInvocationAgent(BaseAgent):
         except (ImportError, RuntimeError):
             _writer = None
         
-        # 创建任务列表（保留重试逻辑）
         def create_task(prompt_data: Dict[str, str], index: int, total: int):
             def task():
-                return self._call_with_retry(
-                    prompt_data['content'],
-                    prompt_data['path'],
-                    index,
-                    total
-                )
+                if self.llm is None:
+                    raise RuntimeError("LLM 客户端未初始化")
+                if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
+                    raise InterruptException("用户中断")
+                print(f"  [LLM-{index}/{total}] 处理 {Path(prompt_data['path']).name}...")
+                response = self.llm.chat(prompt_data['content'])
+                print(f"  [LLM-{index}/{total}] 完成 ({len(response)} 字符)")
+                return {'success': True, 'prompt_path': prompt_data['path'], 'response': response, 'index': index}
             return task
         
         tasks = [create_task(p, i+1, len(prompts)) for i, p in enumerate(prompts)]
@@ -1311,7 +1312,7 @@ class LLMInvocationAgent(BaseAgent):
             total: 总批次数
             batch_meta: 批次元数据（包含 phase_b_entities）
         """
-        max_retries = _get_llm_max_retries()
+        max_retries = 2
         retry_delay_base = _get_retry_delay()
         batch_meta = batch_meta or {}
         phase_b_entities = batch_meta.get("phase_b_entities", []) or []
@@ -1568,47 +1569,6 @@ class LLMInvocationAgent(BaseAgent):
                 raise InterruptException("用户中断")
             remaining = end_time - time.time()
             time.sleep(min(1.0, remaining))
-    
-    def _call_with_retry(
-        self,
-        prompt: str,
-        prompt_path: str,
-        index: int,
-        total: int
-    ) -> Dict[str, Any]:
-        """带重试的 LLM 调用"""
-        max_retries = _get_llm_max_retries()
-        retry_delay_base = _get_retry_delay()
-        
-        for attempt in range(max_retries):
-            # 检查中断
-            if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
-                raise InterruptException("用户中断")
-            
-            try:
-                print(f"  [LLM-{index}/{total}] 处理 {Path(prompt_path).name}...")
-                if self.llm is None:
-                    raise RuntimeError("LLM 客户端未初始化")
-                response = self.llm.chat(prompt)
-                print(f"  [LLM-{index}/{total}] 完成 ({len(response)} 字符)")
-                return {
-                    'success': True,
-                    'prompt_path': prompt_path,
-                    'response': response,
-                    'index': index
-                }
-            except InterruptException:
-                raise  # 中断异常直接抛出
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    delay = retry_delay_base * 10 * (attempt + 1)
-                    print(f"  [LLM-{index}/{total}] 失败，{delay}s 后重试 {attempt + 2}/{max_retries}...")
-                    # 分段 sleep，每秒检查中断
-                    self._interruptible_sleep(delay)
-                else:
-                    raise e
-        
-        return {'success': False, 'error': 'max retries exceeded'}
     
     def _merge_responses(
         self,
