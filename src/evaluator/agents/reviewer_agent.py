@@ -1200,9 +1200,15 @@ class ReviewerAgent(BaseAgent):
                     if not isinstance(ev, str):
                         valid_evidence.append(ev)
                         continue
-                    # 提取路径部分（证据可能是 "path/to/file:10-20" 格式）
-                    ev_path = ev.split(":")[0].strip()
-                    if not ev_path:
+                    # 提取路径部分：去掉反引号、说明文字，处理 "path:行号" 格式
+                    # 证据格式示例：
+                    #   `.claude/agents/foo.md` — 说明
+                    #   .claude/agents/foo.md:42
+                    #   `.claude/agents/foo.md:42-50` — 说明
+                    ev_clean = ev.strip().lstrip("`").split("`")[0]  # 去掉反引号包裹
+                    ev_path = ev_clean.split(":")[0].strip().split(" ")[0].strip()  # 取路径部分
+                    ev_path = ev_path.lstrip("/")  # 去掉开头斜杠
+                    if not ev_path or ev_path.startswith("—") or ev_path.startswith("-"):
                         valid_evidence.append(ev)
                         continue
                     # 检查路径是否存在
