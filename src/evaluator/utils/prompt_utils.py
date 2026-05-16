@@ -27,6 +27,7 @@ def split_items_by_tokens(
     get_size_fn: Callable[[Any], int],
     budget: int,
     fixed_overhead: int = 0,
+    max_items: Optional[int] = None,
 ) -> List[List[Any]]:
     """通用分批：按 token 预算将 items 分成多批
 
@@ -39,6 +40,7 @@ def split_items_by_tokens(
         get_size_fn: 计算单个 item 大小的函数
         budget: 单批次 token 预算（字节）
         fixed_overhead: 每批次的固定开销（如 global_context + 模板）
+        max_items: 单批次最大 item 数量（防止 size 估算不准导致超时）
 
     Returns:
         分批后的 item 列表
@@ -53,7 +55,9 @@ def split_items_by_tokens(
     for item in items:
         item_size = get_size_fn(item)
 
-        if current_size + item_size > budget and current_batch:
+        size_exceeded = current_size + item_size > budget
+        count_exceeded = max_items is not None and len(current_batch) >= max_items
+        if (size_exceeded or count_exceeded) and current_batch:
             batches.append(current_batch)
             current_batch = []
             current_size = fixed_overhead

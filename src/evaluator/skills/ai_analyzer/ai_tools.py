@@ -30,6 +30,8 @@ class ListItemsTool(BaseTool):
     ai_data: Dict[str, Any] = Field(default_factory=dict)
 
     def _run(self, item_type: Optional[str] = None) -> List[Dict[str, Any]]:
+        if item_type in (None, "null", ""):
+            item_type = None
         items = self.ai_data.get("items", [])
         if item_type:
             items = [i for i in items if i.get("type") == item_type]
@@ -61,12 +63,14 @@ class ListFilesTool(BaseTool):
                 for filename in filenames:
                     file_path = Path(root) / filename
                     rel_path = file_path.relative_to(self.project_path)
-                    files.append({"path": str(rel_path), "name": filename})
+                    files.append({"path": str(rel_path), "name": filename, "type": "file"})
         else:
-            for item in full_path.iterdir():
+            for item in sorted(full_path.iterdir()):
+                rel_path = item.relative_to(self.project_path)
                 if item.is_file():
-                    rel_path = item.relative_to(self.project_path)
-                    files.append({"path": str(rel_path), "name": item.name})
+                    files.append({"path": str(rel_path), "name": item.name, "type": "file"})
+                elif item.is_dir():
+                    files.append({"path": str(rel_path), "name": item.name, "type": "dir"})
         return files
 
 
@@ -130,42 +134,60 @@ class SearchKeywordTool(BaseTool):
     ai_data: Dict[str, Any] = Field(default_factory=dict)
 
     def _run(self, keyword: str, scope: str = "all", context_lines: int = 2) -> List[Dict[str, Any]]:
-        import subprocess
-
         # Determine search paths
         if scope == "all":
-            search_path = self.project_path
+            search_paths = [self.project_path]
         elif scope == "ai_items":
             items = self.ai_data.get("items", [])
-            search_paths = [str(Path(self.project_path) / i.get("path", "")) for i in items]
-            search_path = " ".join(f'"{p}"' for p in search_paths if Path(p).exists())
+            search_paths = [str(Path(self.project_path) / i.get("path", "")) for i in items if Path(self.project_path, i.get("path", "")).exists()]
         elif scope.startswith("item:"):
             item_name = scope[5:]
             items = self.ai_data.get("items", [])
             item = next((i for i in items if i.get("name") == item_name), None)
             if not item:
                 return []
-            search_path = str(Path(self.project_path) / item.get("path", ""))
+            search_paths = [str(Path(self.project_path) / item.get("path", ""))]
         else:
-            search_path = self.project_path
+            search_paths = [self.project_path]
 
+        matches = []
         try:
-            # Use grep for search
+            import subprocess
             result = subprocess.run(
-                ["grep", "-rn", f"-C{context_lines}", keyword, search_path],
-                capture_output=True,
-                text=True,
-                timeout=10,
+                ["grep", "-rn", f"-C{context_lines}", keyword] + search_paths,
+                capture_output=True, text=True, timeout=10,
             )
+            if result.returncode in (0, 1):  # 0=found, 1=not found
+                for line in result.stdout.split("\n")[:50]:
+                    if line.strip():
+                        matches.append({"line": line})
+                return matches
+        except (FileNotFoundError, OSError):
+            pass  # grep not available (Windows), fall through to Python impl
 
-            matches = []
-            for line in result.stdout.split("\n")[:50]:  # Limit to 50 matches
-                if line.strip():
-                    matches.append({"line": line})
-
-            return matches
-        except Exception as e:
-            return [{"error": str(e)}]
+        # Python fallback: walk files and search line by line
+        import os
+        for search_path in search_paths:
+            for root, _, filenames in os.walk(search_path):
+                for filename in filenames:
+                    if not filename.endswith((".md", ".py", ".sh", ".toml", ".yaml", ".yml", ".json", ".txt")):
+                        continue
+                    filepath = Path(root) / filename
+                    try:
+                        lines = filepath.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    except Exception:
+                        continue
+                    for i, line in enumerate(lines):
+                        if keyword.lower() in line.lower():
+                            rel = str(filepath.relative_to(self.project_path))
+                            ctx_start = max(0, i - context_lines)
+                            ctx_end = min(len(lines), i + context_lines + 1)
+                            for j in range(ctx_start, ctx_end):
+                                sep = ":" if j == i else "-"
+                                matches.append({"line": f"{rel}:{j+1}{sep}{lines[j]}"})
+                            if len(matches) >= 50:
+                                return matches
+        return matches
 
 
 class GetRelationshipsInput(BaseModel):
@@ -181,6 +203,8 @@ class GetRelationshipsTool(BaseTool):
     ai_data: Dict[str, Any] = Field(default_factory=dict)
 
     def _run(self, item_name: Optional[str] = None) -> Dict[str, Any]:
+        if item_name in (None, "null", ""):
+            item_name = None
         relationships = self.ai_data.get("relationships", {})
         if item_name:
             return relationships.get(item_name, {})

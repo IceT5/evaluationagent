@@ -292,6 +292,7 @@ def _generate_batch_inputs(
         get_size_fn=get_item_size,
         budget=BATCH_TOKEN_BUDGET * 4,  # chars
         fixed_overhead=fixed_overhead,
+        max_items=12,  # 防止 size 估算不准导致单批次过大超时
     )
 
     # Add spec items as last batch (or separate batch)
