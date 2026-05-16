@@ -37,23 +37,35 @@ class AIBatchInputBuildAgent(BaseAgent):
                 },
             }
 
-        # domain_mapping 仅用于报告组织，缺失时记录警告但不阻塞 batch 分析
-        warnings = []
+        # Validate: domain_mapping exists (from Round 2)
+        issues = []
         if not domain_mapping:
-            warnings.append("domain_mapping_data 缺失（Round 2 JSON 提取失败），将跳过域组织")
+            issues.append("domain_mapping_data 缺失（Round 2 JSON 提取失败）")
         elif "domains" not in domain_mapping:
-            warnings.append("domain_mapping_data 缺少 domains 字段，将跳过域组织")
+            issues.append("domain_mapping_data 缺少 domains 字段")
 
-        if warnings:
-            for w in warnings:
-                print(f"  [AIBatchInput] ⚠️ {w}")
+        # Validate: item coverage
+        if domain_mapping and domain_mapping.get("domains"):
+            mapped_items = set()
+            for domain in domain_mapping["domains"]:
+                for item in domain.get("items", []):
+                    mapped_items.add(item.get("name", ""))
+            ai_data = state.get("ai_data", {})
+            all_items = {i["name"] for i in ai_data.get("items", [])}
+            unmapped = all_items - mapped_items
+            if unmapped:
+                issues.append(f"domain_mapping 未覆盖 {len(unmapped)} 个 items: {', '.join(list(unmapped)[:5])}")
+
+        context_status = "ready" if not issues else "incomplete"
+        if issues:
+            print(f"  [AIBatchInput] context_status=incomplete: {'; '.join(issues)}")
 
         return {
             **state,
             "ai_batch_input_context": {
-                "context_status": "ready",
+                "context_status": context_status,
                 "batch_count": len(batch_inputs),
                 "domain_mapping_present": domain_mapping is not None,
-                "issues": warnings,
+                "issues": issues,
             },
         }
