@@ -226,12 +226,13 @@ def _generate_round_2() -> str:
 
 这是格式转换，不是重新设计。禁止合并域、重命名域、重新分类。
 
-必须使用以下标记包裹：
+【强制要求】必须且只能使用以下 HTML 注释标记包裹 JSON，禁止使用 ```json 代码块：
 <!-- AI_DOMAIN_JSON
 { ... }
 AI_DOMAIN_JSON -->
 
 JSON 结构：
+<!-- AI_DOMAIN_JSON
 {
   "domains": [
     {
@@ -246,6 +247,9 @@ JSON 结构：
     {"source": "domain-a", "target": "domain-b", "reason": "..."}
   ]
 }
+AI_DOMAIN_JSON -->
+
+注意：只输出上述标记包裹的 JSON，不要输出任何其他内容。
 """
 
 

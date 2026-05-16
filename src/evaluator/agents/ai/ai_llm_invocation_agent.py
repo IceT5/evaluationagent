@@ -634,7 +634,8 @@ class AILLMInvocationAgent(BaseAgent):
         ordered = sorted(rounds, key=lambda r: 0 if r.get("round_id") == "round_2" else 1)
         for round_item in ordered:
             response = round_item.get("response", "")
-            # Try AI_DOMAIN_JSON marker
+
+            # 1. AI_DOMAIN_JSON 标记（首选）
             match = re.search(
                 r"<!--\s*AI_DOMAIN_JSON\s*(.*?)\s*AI_DOMAIN_JSON\s*-->",
                 response,
@@ -646,14 +647,33 @@ class AILLMInvocationAgent(BaseAgent):
                 except json.JSONDecodeError:
                     pass
 
-            # Fallback: try ```json block
+            # 2. ```json 块（去掉 domains 字段过滤，让 AIBatchInputBuildAgent 报具体错误）
             json_match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
             if json_match:
                 try:
-                    parsed = json.loads(json_match.group(1).strip())
-                    if "domains" in parsed:
-                        return parsed
+                    return json.loads(json_match.group(1).strip())
                 except json.JSONDecodeError:
                     pass
 
+            # 3. 裸 JSON fallback：搜索包含 "domains" 键的 JSON 对象
+            bare_match = re.search(r'(\{[^{}]{0,50}"domains"\s*:\s*\[)', response, re.DOTALL)
+            if bare_match:
+                start = bare_match.start()
+                # 尝试从该位置解析完整 JSON（逐步扩展直到合法）
+                depth = 0
+                for i, ch in enumerate(response[start:], start):
+                    if ch == '{':
+                        depth += 1
+                    elif ch == '}':
+                        depth -= 1
+                        if depth == 0:
+                            try:
+                                return json.loads(response[start:i + 1])
+                            except json.JSONDecodeError:
+                                break
+
+        # 提取失败时打印诊断信息
+        if ordered:
+            preview = ordered[0].get("response", "")[:300].replace("\n", "\\n")
+            print(f"  [AIInvoke] ⚠️ Round 2 JSON 提取失败，响应前缀: {preview!r}")
         return None
