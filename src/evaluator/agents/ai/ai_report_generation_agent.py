@@ -3,7 +3,7 @@
 消费摘要卡片 + 详细分析 + Final Summary 评分，生成完整 Markdown 报告。
 """
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
 
@@ -31,6 +31,8 @@ class AIReportGenerationAgent(BaseAgent):
         organized = state.get("ai_organized_domain_details") or {}
         summary = state.get("ai_analysis_summary") or {}
         rounds_data = state.get("ai_rounds_data") or {}
+        assembled = state.get("ai_assembled_data") or {}
+        ai_data = state.get("ai_data") or {}
         storage_dir = state.get("storage_dir")
 
         # Build report sections
@@ -50,15 +52,20 @@ class AIReportGenerationAgent(BaseAgent):
         detail_sections = self._build_detail_sections(organized)
         sections.extend(detail_sections)
 
-        # 4. Scores and recommendations (from summary)
+        # 4. Structural features (孤立 items、循环依赖、统计表)
+        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data)
+        if structural_section:
+            sections.append(structural_section)
+
+        # 5. Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
+        spec_section = self._build_spec_section(assembled, ai_data)
+        if spec_section:
+            sections.append(spec_section)
+
+        # 6. Scores and recommendations (from summary)
         summary_section = self._build_summary_section(summary)
         if summary_section:
             sections.append(summary_section)
-
-        # 5. Notable observations
-        observations = self._build_observations(summary, state.get("ai_structural_features"))
-        if observations:
-            sections.append(observations)
 
         report_md = "\n\n".join(sections)
 
@@ -243,35 +250,94 @@ class AIReportGenerationAgent(BaseAgent):
 
         return "\n".join(lines)
 
-    def _build_observations(self, summary: Dict, structural: Dict) -> str:
-        """构建 notable observations"""
-        if not summary and not structural:
+    def _build_structural_section(self, structural: Dict, ai_data: Dict) -> str:
+        """构建结构特征分析章节（统计表 + 孤立 items + 循环依赖）"""
+        if not structural:
             return ""
 
-        lines = ["## 补充观察\n"]
+        lines = ["## 结构特征分析\n"]
 
-        # From summary
-        observations = summary.get("notable_observations", [])
-        for obs in observations:
-            if isinstance(obs, dict):
-                obs_type = obs.get("type", "")
-                items = obs.get("items", [])
-                note = obs.get("note", "")
-                if items:
-                    lines.append(f"- **{obs_type}**: {', '.join(items)}")
-                    if note:
-                        lines.append(f"  - {note}")
+        # 统计表
+        total_items = structural.get("total_items", 0)
+        total_rels = structural.get("total_relationships", 0)
+        isolated = structural.get("isolated_items", [])
+        cycles = structural.get("cycles", [])
 
-        # From structural features
-        if structural:
-            isolated = structural.get("isolated_items", [])
-            if isolated:
-                lines.append(f"\n- **孤立 items**: {', '.join(isolated)}")
-                lines.append("  - 以下 item 未被其他 item 引用，建议核实是否为预期设计")
-            cycles = structural.get("cycles", [])
-            if cycles:
-                lines.append(f"\n- **循环依赖**: {len(cycles)} 个循环")
-                for cycle in cycles[:3]:
-                    lines.append(f"  - {' → '.join(cycle)}")
+        # 按类型统计 items
+        items = ai_data.get("items", [])
+        type_counts: Dict[str, int] = {}
+        for item in items:
+            t = item.get("type", "unknown")
+            type_counts[t] = type_counts.get(t, 0) + 1
+
+        # 按类型统计关系
+        relationships = ai_data.get("relationships", {})
+        rel_type_counts = {
+            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
+            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
+            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
+            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
+        }
+
+        lines.append("### 统计概览\n")
+        lines.append("| 指标 | 数量 |")
+        lines.append("|------|------|")
+        lines.append(f"| 总 items | {total_items} |")
+        for t, cnt in sorted(type_counts.items()):
+            lines.append(f"| &nbsp;&nbsp;{t} | {cnt} |")
+        lines.append(f"| 总调用关系 | {total_rels} |")
+        for rel_t, cnt in rel_type_counts.items():
+            if cnt > 0:
+                lines.append(f"| &nbsp;&nbsp;{rel_t} | {cnt} |")
+        lines.append(f"| 孤立 items | {len(isolated)} |")
+        lines.append(f"| 循环依赖 | {len(cycles)} |")
+        lines.append("")
+
+        # 孤立 items 表格
+        if isolated:
+            lines.append("### 孤立 Items\n")
+            lines.append("以下 item 未参与任何调用关系，建议核实是否为预期设计（CLI 入口、工具类等）。\n")
+            lines.append("| Item | 类型 |")
+            lines.append("|------|------|")
+            item_type_map = {i["name"]: i.get("type", "") for i in items}
+            for name in isolated:
+                lines.append(f"| {name} | {item_type_map.get(name, '')} |")
+            lines.append("")
+
+        # 循环依赖
+        if cycles:
+            lines.append("### 循环依赖\n")
+            lines.append(f"检测到 {len(cycles)} 个循环依赖（注意：部分可能是合法的双向协作关系，需人工核实）：\n")
+            for cycle in cycles:
+                lines.append(f"- {' → '.join(cycle)}")
+            lines.append("")
+        else:
+            lines.append("### 循环依赖\n")
+            lines.append("未检测到循环依赖。\n")
+
+        return "\n".join(lines)
+
+    def _build_spec_section(self, assembled: Dict, ai_data: Dict) -> str:
+        """构建规范文档概要分析章节（直接从 detailed_analyses 读取，不经过 summary 截断）"""
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
+        if not spec_items:
+            return ""
+
+        detailed = assembled.get("detailed_analyses", {})
+        lines = ["## 规范文档概要分析\n"]
+
+        for spec in spec_items:
+            name = spec["name"]
+            path = spec.get("path", "")
+            detail = detailed.get(name, "")
+            if not detail:
+                continue
+
+            # 标注层级（根目录 vs 子目录）
+            depth = path.count("/")
+            level_label = "项目级规范" if depth == 0 else f"子系统规范（{'/'.join(path.split('/')[:-1])}）"
+            lines.append(f"### {name}（{level_label}）\n")
+            lines.append(detail.strip())
+            lines.append("")
 
         return "\n".join(lines) if len(lines) > 2 else ""

@@ -117,11 +117,20 @@ class AIResultMergingAgent(BaseAgent):
                 matched += 1
 
                 # Extract summary card
+                # spec_doc has sections: 职责与适用范围 / 架构设计约束 / 特性设计 / 工作流约束 / 质量门禁
+                # normal item has sections: 职责 / 边界 / 详细分析 / 调用关系 / 问题点 / 证据
+                spec_sections = []
+                for sec in ["架构设计约束", "特性设计", "工作流约束", "质量门禁"]:
+                    sec_content = _extract_section(content, sec)
+                    if sec_content:
+                        spec_sections.append(f"### {sec}\n{sec_content}")
+                spec_detail = "\n\n".join(spec_sections) if spec_sections else ""
+
                 card = {
                     "name": item_name,
                     "responsibility": _extract_section(content, "职责") or _extract_section(content, "职责与适用范围"),
                     "boundary": _extract_section(content, "边界"),
-                    "detail_markdown": _extract_section(content, "详细分析") or _extract_section(content, "架构设计约束"),
+                    "detail_markdown": _extract_section(content, "详细分析") or spec_detail,
                     "call_relations": _extract_section(content, "调用关系"),
                     "issues": _extract_issues(content),
                     "evidence": _extract_evidence(content),

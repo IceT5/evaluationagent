@@ -19,6 +19,7 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
 - strengths/weaknesses 中的 evidence 必须指向实际存在的 item 或关系
 - recommendations 必须针对上方数据中发现的实际问题，不要提出与项目无关的泛泛建议
 - notable_observations 中的 items 必须是上方 Domain 结构中实际存在的 item 名称
+- strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（按 high/medium/low 优先级各至少 1 条）
 
 ## Domain 结构
 {domain_json}
@@ -53,11 +54,6 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
   "recommendations": [
     {{"priority": "high|medium|low", "content": "...", "expected_benefit": "..."}}
   ],
-  "spec_analysis": {{
-    "consistency": "规范文档与实际实现的一致性评估",
-    "gaps": ["规范文档中缺失的内容"],
-    "deviations": ["实际实现与规范文档的偏差"]
-  }},
   "notable_observations": [
     {{
       "type": "isolated_items",
@@ -148,7 +144,7 @@ class AISummaryGenerationAgent(BaseAgent):
         for spec in spec_items:
             detail = assembled.get("detailed_analyses", {}).get(spec["name"], "")
             if detail:
-                spec_parts.append(f"### {spec['name']}\n{detail[:2000]}")
+                spec_parts.append(f"### {spec['name']}\n{detail[:5000]}")
         spec_analysis = "\n\n".join(spec_parts) if spec_parts else "（未检测到规范文档分析结果）"
 
         llm = state.get("llm") or self.llm
@@ -194,13 +190,30 @@ class AISummaryGenerationAgent(BaseAgent):
                     card = next((c for c in cards if c["name"] == item_ref["name"]), None)
                     if card:
                         issues = card.get("issues", [])
-                        issue_summary = f"{len(issues)} 个问题" if issues else "无明显问题"
-                        cards_text += f"- **{card['name']}** ({item_ref.get('type', '')}): {card.get('responsibility', 'N/A')} | {issue_summary}\n"
+                        issue_lines = ""
+                        if issues:
+                            issue_lines = "; ".join(
+                                f"[{i.get('severity','?').upper()}] {i.get('description','')}"
+                                for i in issues[:5]
+                            )
+                        else:
+                            issue_lines = "无明显问题"
+                        boundary = card.get("boundary", "")
+                        cards_text += (
+                            f"- **{card['name']}** ({item_ref.get('type', '')}): "
+                            f"{card.get('responsibility', 'N/A')}"
+                        )
+                        if boundary:
+                            cards_text += f" | 边界: {boundary}"
+                        cards_text += f" | 问题: {issue_lines}\n"
         else:
             for card in cards:
                 issues = card.get("issues", [])
-                issue_summary = f"{len(issues)} 个问题" if issues else "无明显问题"
-                cards_text += f"- **{card['name']}**: {card.get('responsibility', 'N/A')} | {issue_summary}\n"
+                issue_lines = "; ".join(
+                    f"[{i.get('severity','?').upper()}] {i.get('description','')}"
+                    for i in issues[:5]
+                ) if issues else "无明显问题"
+                cards_text += f"- **{card['name']}**: {card.get('responsibility', 'N/A')} | 问题: {issue_lines}\n"
 
         # Structural features
         structural_text = json.dumps(
