@@ -296,12 +296,12 @@ def _generate_batch_inputs(
         get_size_fn=get_item_size,
         budget=BATCH_TOKEN_BUDGET * 4,  # chars
         fixed_overhead=fixed_overhead,
-        max_items=12,  # 防止 size 估算不准导致单批次过大超时
+        max_items=1,  # 每个 item 独立 batch，避免 LLM 偷懒跳过后续 items
     )
 
-    # Add spec items as last batch (or separate batch)
-    if spec_items:
-        non_spec_batches.append(spec_items)
+    # Each spec_doc as its own batch to prevent LLM laziness in large monorepos
+    for spec_item in spec_items:
+        non_spec_batches.append([spec_item])
 
     total_batches = len(non_spec_batches)
 
