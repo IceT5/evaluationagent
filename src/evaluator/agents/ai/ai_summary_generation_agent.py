@@ -161,7 +161,9 @@ class AISummaryGenerationAgent(BaseAgent):
             response = self._call_llm(llm, prompt)
             summary = self._parse_summary(response)
         except Exception as e:
-            print(f"  [AISummary] LLM 调用失败，使用启发式摘要: {e}")
+            import traceback
+            print(f"  [AISummary] LLM 调用失败，使用启发式摘要:")
+            traceback.print_exc()
             summary = self._heuristic_summary(cards, domain_mapping, structural)
 
         print(f"  [AISummary] 生成完成")

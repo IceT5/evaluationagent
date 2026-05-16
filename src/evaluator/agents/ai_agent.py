@@ -104,6 +104,7 @@ class AIAgent(BaseAgent):
                 invoke_state = {
                     **state,
                     "ai_retry_count": 0,
+                    "llm": self.llm,
                 }
 
                 if orchestrator.graph:
