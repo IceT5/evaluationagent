@@ -41,7 +41,6 @@ class AIStageOrganizationAgent(BaseAgent):
             for item_ref in domain.get("items", []):
                 item_name = item_ref.get("name", "")
                 card = card_lookup.get(item_name, {})
-                detail = detail_lookup.get(item_name, "")
 
                 domain_items.append({
                     "name": item_name,
