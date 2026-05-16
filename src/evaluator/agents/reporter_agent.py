@@ -69,8 +69,12 @@ class ReporterAgent(BaseAgent):
         if not ci_data_path:
             cicd_path = data_dir / "cicd" / "ci_data.json"
             ci_data_path = str(cicd_path) if cicd_path.exists() else str(data_dir / "ci_data.json")
-        
-        if not Path(md_path).exists():
+
+        run_cicd = state.get("run_cicd", True)
+        if not run_cicd and not Path(md_path).exists():
+            # --ai 模式下没有 CICD 报告，跳过检查，直接用 AI 数据生成 HTML
+            md_path = None
+        elif not Path(md_path).exists():
             print(f"\n⚠️ 未找到 Markdown 报告: {md_path}")
             return {
                 **state,
@@ -86,7 +90,12 @@ class ReporterAgent(BaseAgent):
         
         corrected_report = state.get("corrected_report")
         section_assignment_result = state.get("section_assignment_result") or {}
-        md_content = corrected_report if corrected_report else Path(md_path).read_text(encoding="utf-8")
+        if corrected_report:
+            md_content = corrected_report
+        elif md_path and Path(md_path).exists():
+            md_content = Path(md_path).read_text(encoding="utf-8")
+        else:
+            md_content = ""  # --ai 模式下无 CICD 报告
         
         if corrected_report:
             print("  ✓ 使用修正后的报告")

@@ -1068,7 +1068,7 @@ class ReviewerAgent(BaseAgent):
         project_path = state.get("project_path") or ""
         storage_dir = state.get("storage_dir") or ""
 
-        base_dir = storage_dir if storage_dir else project_path
+        base_dir = project_path  # 证据路径始终相对于被分析的项目根目录，不是 storage_dir
 
         # 1. 证据路径虚构检查
         fixed_report = self._fix_ai_evidence_paths(state, base_dir, issues)
