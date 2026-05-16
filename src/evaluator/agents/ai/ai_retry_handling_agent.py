@@ -18,7 +18,7 @@ class AIRetryHandlingAgent(BaseAgent):
             name="AIRetryHandlingAgent",
             description="处理 AI 子图内部重试决策",
             category="analysis",
-            inputs=["ai_quality_check_result", "ai_retry_count"],
+            inputs=["ai_retry_count"],  # ai_quality_check_result 为可选，batch_input_incomplete 路径下不存在
             outputs=["ai_retry_result"],
             dependencies=["AIQualityCheckAgent"],
         )
