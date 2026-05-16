@@ -63,8 +63,7 @@ class ReviewerAgent(BaseAgent):
             name="ReviewerAgent",
             description="验证报告的准确性和完整性，支持 CICD + AI 双重检查",
             category="analysis",
-            inputs=["cicd_analysis", "project_path", "cicd_report_md",
-                    "ai_report_md", "ai_data", "ai_assembled_data", "ai_organized_domain_details"],
+            inputs=["project_path"],  # cicd_analysis/cicd_report_md/ai_* 均为可选，run() 内部已做条件判断
             outputs=["review_result", "review_issues", "corrected_report",
                      "cicd_review_result", "ai_review_result"],
             dependencies=["CICDAgent", "AIAgent"],
