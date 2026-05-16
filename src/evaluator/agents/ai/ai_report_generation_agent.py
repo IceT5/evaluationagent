@@ -119,21 +119,33 @@ class AIReportGenerationAgent(BaseAgent):
         return "\n".join(lines)
 
     def _build_detail_sections(self, organized: Dict) -> list:
-        """构建各域详细分析"""
+        """构建各域详细分析（完全从 summary_cards 结构化字段渲染）"""
         sections = []
         for domain in organized.get("domains", []):
             lines = [f"## {domain.get('name', '未命名域')}\n"]
             for item in domain.get("items", []):
                 lines.append(f"### {item['name']}\n")
+
                 if item.get("responsibility"):
-                    lines.append(f"**职责**: {item['responsibility']}\n")
+                    lines.append("#### 职责\n")
+                    lines.append(item["responsibility"])
+                    lines.append("")
+
                 if item.get("boundary"):
-                    lines.append(f"**边界**: {item['boundary']}\n")
+                    lines.append("#### 边界\n")
+                    lines.append(item["boundary"])
+                    lines.append("")
+
                 if item.get("detail_markdown"):
-                    # Extract the detailed analysis part
+                    lines.append("#### 详细分析\n")
                     lines.append(item["detail_markdown"])
                     lines.append("")
-                # Issues
+
+                if item.get("call_relations"):
+                    lines.append("#### 调用关系\n")
+                    lines.append(item["call_relations"])
+                    lines.append("")
+
                 issues = item.get("issues", [])
                 if issues:
                     lines.append("#### 问题点\n")
@@ -144,7 +156,7 @@ class AIReportGenerationAgent(BaseAgent):
                     lines.append("")
                 elif item.get("responsibility"):
                     lines.append("#### 问题点\n无明显问题\n")
-                # Evidence
+
                 evidence = item.get("evidence", [])
                 if evidence:
                     lines.append("#### 证据\n")

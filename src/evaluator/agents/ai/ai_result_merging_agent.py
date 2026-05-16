@@ -121,9 +121,10 @@ class AIResultMergingAgent(BaseAgent):
                     "name": item_name,
                     "responsibility": _extract_section(content, "职责") or _extract_section(content, "职责与适用范围"),
                     "boundary": _extract_section(content, "边界"),
+                    "detail_markdown": _extract_section(content, "详细分析") or _extract_section(content, "架构设计约束"),
+                    "call_relations": _extract_section(content, "调用关系"),
                     "issues": _extract_issues(content),
                     "evidence": _extract_evidence(content),
-                    "detail_markdown": _extract_section(content, "详细分析") or _extract_section(content, "架构设计约束"),
                 }
                 summary_cards.append(card)
 

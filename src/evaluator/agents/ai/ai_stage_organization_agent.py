@@ -30,7 +30,7 @@ class AIStageOrganizationAgent(BaseAgent):
 
         # Build item lookup
         card_lookup = {c["name"]: c for c in cards}
-        detail_lookup = assembled.get("detailed_analyses", {})
+        # detail_lookup 保留供调试，不再用于报告渲染
 
         # Organize by domain (domain_mapping is authoritative)
         domains = domain_mapping.get("domains", [])
@@ -49,9 +49,10 @@ class AIStageOrganizationAgent(BaseAgent):
                     "description": item_ref.get("description", ""),
                     "responsibility": card.get("responsibility", ""),
                     "boundary": card.get("boundary", ""),
+                    "detail_markdown": card.get("detail_markdown", ""),
+                    "call_relations": card.get("call_relations", ""),
                     "issues": card.get("issues", []),
                     "evidence": card.get("evidence", []),
-                    "detail_markdown": detail,
                 })
 
             organized.append({

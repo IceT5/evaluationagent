@@ -1222,11 +1222,11 @@ class ReviewerAgent(BaseAgent):
 
         if fabricated_paths:
             issues.append({
-                "severity": "critical",
+                "severity": "warning",  # fix 已删除虚构路径，降级不触发重试
                 "type": "ai_evidence_fabricated",
-                "message": f"发现 {len(fabricated_paths)} 条虚构证据路径: {fabricated_paths[:3]}",
+                "message": f"发现并修复 {len(fabricated_paths)} 条虚构证据路径: {fabricated_paths[:3]}",
             })
-            print(f"  [CRITICAL] 虚构证据路径 ({len(fabricated_paths)} 条): {fabricated_paths[:3]}")
+            print(f"  [FIXED] 虚构证据路径 ({len(fabricated_paths)} 条已删除): {fabricated_paths[:3]}")
 
             # 从报告中删除虚构路径
             fixed = report_md
