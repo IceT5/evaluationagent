@@ -1211,6 +1211,14 @@ class ReviewerAgent(BaseAgent):
                     if not ev_path or ev_path.startswith("—") or ev_path.startswith("-"):
                         valid_evidence.append(ev)
                         continue
+                    # 只对看起来像文件路径的 evidence 做存在性检查
+                    # 判断依据：包含路径分隔符或有文件扩展名
+                    # 纯描述性文字（如"项目中不存在 X"）直接保留，不做路径检查
+                    has_separator = "/" in ev_path or "\\" in ev_path
+                    has_extension = "." in ev_path.split("/")[-1] if "/" in ev_path else "." in ev_path
+                    if not has_separator and not has_extension:
+                        valid_evidence.append(ev)
+                        continue
                     # 检查路径是否存在
                     full_path = Path(base_dir) / ev_path
                     if full_path.exists():
@@ -1224,9 +1232,9 @@ class ReviewerAgent(BaseAgent):
             issues.append({
                 "severity": "warning",  # fix 已删除虚构路径，降级不触发重试
                 "type": "ai_evidence_fabricated",
-                "message": f"发现并修复 {len(fabricated_paths)} 条虚构证据路径: {fabricated_paths[:3]}",
+                "message": f"发现并修复 {len(fabricated_paths)} 条虚构文件路径证据: {fabricated_paths[:3]}",
             })
-            print(f"  [FIXED] 虚构证据路径 ({len(fabricated_paths)} 条已删除): {fabricated_paths[:3]}")
+            print(f"  [FIXED] 虚构文件路径证据 ({len(fabricated_paths)} 条已删除): {fabricated_paths[:3]}")
 
             # 从报告中删除虚构路径
             fixed = report_md

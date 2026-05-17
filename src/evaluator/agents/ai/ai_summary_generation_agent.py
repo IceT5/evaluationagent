@@ -18,12 +18,16 @@ SUMMARY_SYSTEM_PROMPT = """你是一个 AI 工程化架构评估专家。你的�
 - strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（high/medium/low 各至少 1 条）
 
 工作流程：
-1. 先用 list_items_summary 了解全量 items 概况
+1. 先用 list_items_summary 了解全量 items 概况（职责、问题数量）
 2. 用 get_round_output 读取 round_0（全局概览）和 round_1（域划分分析）
 3. 用 get_structural_features 了解孤立 items 和循环依赖
 4. 用 get_domain_mapping 了解功能域划分
 5. 用 get_spec_analysis 了解规范文档约束
-6. 对有代表性的 items（有问题的、重要的）用 get_item_analysis 深入了解
+6. 用 get_item_analysis 深入了解以下类别的 items（每类至少 2 个）：
+   - issues_count > 0 的 items（按问题数量降序选取）
+   - 每个功能域中的核心 item（调用关系多、职责重要的）
+   - get_structural_features 返回的孤立 items
+   不需要查询所有 items，但每个评分维度的 rationale 必须有具体 item 名称作为 evidence
 7. 综合以上信息，输出 JSON 格式的评分与建议"""
 
 
