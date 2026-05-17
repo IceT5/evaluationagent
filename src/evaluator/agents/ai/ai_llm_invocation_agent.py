@@ -158,7 +158,7 @@ class AILLMInvocationAgent(BaseAgent):
         if strategy == "skip":
             return {**state, "ai_llm_responses": []}
 
-        llm = state.get("llm") or self.llm
+        llm = self.llm
         if not llm:
             return {
                 **state,

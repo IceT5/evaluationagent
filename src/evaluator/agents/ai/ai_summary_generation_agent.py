@@ -1,7 +1,6 @@
-"""AI Summary 生成 Agent - Final Summary Round（独立 LLM 单轮调用）
+"""AI Summary 生成 Agent - Final Summary Round（Tool Use 模式）
 
-消费 domain 结构 + 摘要卡片 + 约束摘要，产出评分与建议。
-不依赖 ai_report_md。
+使用 Tool Use 替代大 prompt，LLM 通过工具按需查询 item 详情，避免超时。
 """
 import json
 import re
@@ -10,49 +9,49 @@ from typing import Any, Dict, List, Optional
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
 
 
+SUMMARY_SYSTEM_PROMPT = """你是一个 AI 工程化架构评估专家。你的任务是对项目的 AI 工程化质量进行全面评分和分析。
+
+评分和分析要求：
+- 评分 rationale 必须引用工具查询到的具体事实，不得凭空编造
+- strengths/weaknesses 中的 evidence 必须指向实际存在的 item 名称或关系
+- recommendations 必须针对实际发现的问题，不要提出泛泛建议
+- strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（high/medium/low 各至少 1 条）
+
+工作流程：
+1. 先用 list_items_summary 了解全量 items 概况
+2. 用 get_round_output 读取 round_0（全局概览）和 round_1（域划分分析）
+3. 用 get_structural_features 了解孤立 items 和循环依赖
+4. 用 get_domain_mapping 了解功能域划分
+5. 用 get_spec_analysis 了解规范文档约束
+6. 对有代表性的 items（有问题的、重要的）用 get_item_analysis 深入了解
+7. 综合以上信息，输出 JSON 格式的评分与建议"""
+
+
 SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
 
-请基于以下信息，输出 JSON 格式的评分与建议。
+## 项目概况
+- 项目名称: {project_name}
+- Items 总数: {total_items}（{type_stats}）
+- 功能域: {domain_count} 个
+- 调用关系: {total_relationships} 条
+- 孤立 items: {isolated_count} 个
+- 循环依赖: {cycles_count} 个
 
-重要约束：
-- 评分 rationale 必须引用上方提供的数据中的具体事实，不得凭空编造
-- strengths/weaknesses 中的 evidence 必须指向实际存在的 item 或关系
-- recommendations 必须针对上方数据中发现的实际问题，不要提出与项目无关的泛泛建议
-- notable_observations 中的 items 必须是上方 Domain 结构中实际存在的 item 名称
-- strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（按 high/medium/low 优先级各至少 1 条）
+请使用可用工具深入了解项目详情，然后输出 JSON 格式的评分与建议。
 
-## 全局概览（Round 0 分析结论）
-{round0_overview}
+## 输出格式（用 ```json 包裹）
 
-## 功能域划分分析（Round 1 分析结论）
-{round1_domains}
-
-## Domain 结构（JSON）
-{domain_json}
-
-## Items 摘要卡片（按 domain 分组）
-{summary_cards}
-
-## 结构特征
-{structural_features}
-
-## 规范文档分析结果
-{spec_analysis}
-
----
-
-请输出 JSON 格式的评分与建议，用 ```json 包裹。
-
+```json
 {{
   "scores": {{
-    "architecture_design": {{"score": 8, "rationale": "..."}},
+    "architecture_design": {{"score": 8, "rationale": "...（引用具体 item 名称和事实）"}},
     "modularity": {{"score": 7, "rationale": "..."}},
     "documentation": {{"score": 6, "rationale": "..."}},
     "reusability": {{"score": 7, "rationale": "..."}},
     "maintainability": {{"score": 6, "rationale": "..."}}
   }},
   "strengths": [
-    {{"title": "...", "description": "...", "evidence": "..."}}
+    {{"title": "...", "description": "...", "evidence": "item名称或文件路径"}}
   ],
   "weaknesses": [
     {{"title": "...", "description": "...", "impact": "...", "suggestion": "..."}}
@@ -61,58 +60,25 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
     {{"priority": "high|medium|low", "content": "...", "expected_benefit": "..."}}
   ],
   "notable_observations": [
-    {{
-      "type": "isolated_items",
-      "items": ["item-name"],
-      "note": "以下 item 未被其他 item 引用，建议核实是否为预期设计"
-    }}
+    {{"type": "isolated_items", "items": ["item-name"], "note": "..."}}
   ]
 }}
+```
 
-评分维度说明：
-
-architecture_design（Agent/Skill 职责划分）：
-  9-10: 职责清晰，分层合理，无循环依赖
-  7-8:  大部分职责清晰，有少量边界模糊
-  5-6:  职责划分存在明显重叠或遗漏
-  3-4:  职责混乱，需要系统性重构
-  1-2:  无明确职责划分
-
-modularity（模块化程度）：
-  9-10: 高内聚低耦合，skill 可独立复用
-  7-8:  大部分模块化良好，有少量耦合
-  5-6:  存在明显耦合，复用困难
-  3-4:  模块化程度低，改动影响面大
-  1-2:  无模块化设计
-
-documentation（规范文档覆盖度）：
-  9-10: 规范文档完整，与实现高度一致
-  7-8:  规范文档基本完整，有少量偏差
-  5-6:  规范文档不完整或与实现有明显偏差
-  3-4:  规范文档严重缺失或过时
-  1-2:  无规范文档
-
-reusability（Skill 复用程度）：
-  9-10: Skill 被多个 agent 复用，无重复实现
-  7-8:  大部分 skill 有复用，少量重复
-  5-6:  存在明显重复实现
-  3-4:  大量重复，复用率低
-  1-2:  无复用设计
-
-maintainability（配置可维护性）：
-  9-10: 配置清晰，易于修改和扩展
-  7-8:  大部分配置可维护，有少量硬编码
-  5-6:  存在明显的硬编码或配置分散
-  3-4:  配置混乱，修改风险高
-  1-2:  配置不可维护
-"""
+评分维度：
+- architecture_design：Agent/Skill 职责划分是否清晰分层（9-10:清晰合理 7-8:少量模糊 5-6:明显重叠 3-4:混乱 1-2:无划分）
+- modularity：高内聚低耦合程度（9-10:优秀 7-8:良好 5-6:明显耦合 3-4:低 1-2:无）
+- documentation：规范文档覆盖度和一致性（9-10:完整一致 7-8:基本完整 5-6:不完整 3-4:严重缺失 1-2:无）
+- reusability：Skill 复用程度（9-10:高复用 7-8:大部分复用 5-6:明显重复 3-4:大量重复 1-2:无复用）
+- maintainability：配置可维护性（9-10:清晰易维护 7-8:少量硬编码 5-6:明显硬编码 3-4:混乱 1-2:不可维护）"""
 
 
 class AISummaryGenerationAgent(BaseAgent):
     """AI Summary 生成 Agent
 
-    职责：Final Summary Round（独立 LLM 单轮调用）
-    输入：ai_item_summary_cards, ai_domain_mapping_data, ai_structural_features
+    职责：Final Summary Round（Tool Use 模式，LLM 按需查询中间产物）
+    输入：ai_item_summary_cards, ai_domain_mapping_data, ai_structural_features,
+          ai_assembled_data, ai_rounds_data, ai_data
     输出：ai_analysis_summary
     """
 
@@ -120,7 +86,7 @@ class AISummaryGenerationAgent(BaseAgent):
     def describe(cls) -> AgentMeta:
         return AgentMeta(
             name="AISummaryGenerationAgent",
-            description="生成 AI 分析评分与建议（Final Summary）",
+            description="生成 AI 分析评分与建议（Final Summary，Tool Use 模式）",
             category="analysis",
             inputs=["ai_item_summary_cards", "ai_domain_mapping_data", "ai_structural_features"],
             outputs=["ai_analysis_summary"],
@@ -135,7 +101,10 @@ class AISummaryGenerationAgent(BaseAgent):
         cards = state.get("ai_item_summary_cards") or []
         domain_mapping = state.get("ai_domain_mapping_data") or {}
         structural = state.get("ai_structural_features") or {}
-        llm = state.get("llm") or self.llm
+        assembled = state.get("ai_assembled_data") or {}
+        rounds_data = state.get("ai_rounds_data") or {}
+        ai_data = state.get("ai_data") or {}
+        llm = self.llm
 
         print(f"  [AISummary] cards={len(cards)}, llm={'有' if llm else '无'}")
 
@@ -146,25 +115,6 @@ class AISummaryGenerationAgent(BaseAgent):
                 "ai_analysis_summary": self._empty_summary(),
             }
 
-        # 提取规范文档分析结果
-        assembled = state.get("ai_assembled_data") or {}
-        ai_data = state.get("ai_data") or {}
-        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
-        spec_parts = []
-        for spec in spec_items:
-            detail = assembled.get("detailed_analyses", {}).get(spec["name"], "")
-            if detail:
-                spec_parts.append(f"### {spec['name']}\n{detail[:5000]}")
-        spec_analysis = "\n\n".join(spec_parts) if spec_parts else "（未检测到规范文档分析结果）"
-
-        # 提取 Round 0/1 输出文本
-        rounds_data = state.get("ai_rounds_data") or {}
-        round_texts: Dict[str, str] = {}
-        for r in rounds_data.get("rounds", []):
-            round_texts[r.get("round_id", "")] = r.get("response", "")
-        round0_text = round_texts.get("round_0", "")[:3000]
-        round1_text = round_texts.get("round_1", "")[:3000]
-
         if not llm:
             print(f"  [AISummary] llm 为空，使用启发式摘要")
             return {
@@ -172,99 +122,74 @@ class AISummaryGenerationAgent(BaseAgent):
                 "ai_analysis_summary": self._heuristic_summary(cards, domain_mapping, structural),
             }
 
-        # Build prompt
-        prompt = self._build_prompt(cards, domain_mapping, structural, spec_analysis, round0_text, round1_text)
+        # 构建统计概要 prompt（轻量，不塞全量数据）
+        prompt = self._build_overview_prompt(cards, domain_mapping, structural, ai_data)
 
         try:
-            response = self._call_llm(llm, prompt)
+            from evaluator.skills.ai_analyzer.ai_summary_tools import AISummaryToolkit
+            toolkit = AISummaryToolkit(
+                assembled_data=assembled,
+                summary_cards=cards,
+                domain_mapping=domain_mapping,
+                rounds_data=rounds_data,
+                structural_features=structural,
+                ai_data=ai_data,
+            )
+            tools = toolkit.get_tools()
+
+            response, tool_call_history = llm.chat_with_tools_limited(
+                initial_prompt=prompt,
+                tools=tools,
+                system_prompt=SUMMARY_SYSTEM_PROMPT,
+                max_iterations=30,
+                timeout=300,
+            )
+
             summary = self._parse_summary(response)
+            print(f"  [AISummary] 生成完成（工具调用 {len(tool_call_history)} 次）")
+
         except Exception as e:
             import traceback
             print(f"  [AISummary] LLM 调用失败，使用启发式摘要:")
             traceback.print_exc()
             summary = self._heuristic_summary(cards, domain_mapping, structural)
 
-        print(f"  [AISummary] 生成完成")
-
         return {
             **state,
             "ai_analysis_summary": summary,
         }
 
-    def _build_prompt(
-        self, cards: List[Dict], domain_mapping: Dict, structural: Dict,
-        spec_analysis: str = "（未检测到规范文档分析结果）",
-        round0_text: str = "",
-        round1_text: str = "",
+    def _build_overview_prompt(
+        self,
+        cards: List[Dict],
+        domain_mapping: Dict,
+        structural: Dict,
+        ai_data: Dict,
     ) -> str:
-        # Domain JSON (compact)
-        domain_json = json.dumps(
-            domain_mapping, ensure_ascii=False, indent=2
-        ) if domain_mapping else "{}"
+        items = ai_data.get("items", [])
+        type_counts: Dict[str, int] = {}
+        for item in items:
+            t = item.get("type", "unknown")
+            type_counts[t] = type_counts.get(t, 0) + 1
+        type_stats = ", ".join(f"{t}: {c}" for t, c in sorted(type_counts.items()))
 
-        # Summary cards grouped by domain
-        cards_text = ""
-        if domain_mapping.get("domains"):
-            for domain in domain_mapping["domains"]:
-                domain_name = domain.get("name", "")
-                cards_text += f"\n### {domain_name}\n"
-                for item_ref in domain.get("items", []):
-                    card = next((c for c in cards if c["name"] == item_ref["name"]), None)
-                    if card:
-                        issues = card.get("issues", [])
-                        issue_lines = ""
-                        if issues:
-                            issue_lines = "; ".join(
-                                f"[{i.get('severity','?').upper()}] {i.get('description','')}"
-                                for i in issues[:5]
-                            )
-                        else:
-                            issue_lines = "无明显问题"
-                        boundary = card.get("boundary", "")
-                        cards_text += (
-                            f"- **{card['name']}** ({item_ref.get('type', '')}): "
-                            f"{card.get('responsibility', 'N/A')}"
-                        )
-                        if boundary:
-                            cards_text += f" | 边界: {boundary}"
-                        cards_text += f" | 问题: {issue_lines}\n"
-        else:
-            for card in cards:
-                issues = card.get("issues", [])
-                issue_lines = "; ".join(
-                    f"[{i.get('severity','?').upper()}] {i.get('description','')}"
-                    for i in issues[:5]
-                ) if issues else "无明显问题"
-                cards_text += f"- **{card['name']}**: {card.get('responsibility', 'N/A')} | 问题: {issue_lines}\n"
-
-        # Structural features
-        structural_text = json.dumps(
-            structural, ensure_ascii=False, indent=2
-        ) if structural else "{}"
-
-        # Spec analysis from batch output (if available)
-        # spec_analysis passed as parameter
+        domain_count = len(domain_mapping.get("domains", []))
+        total_relationships = structural.get("total_relationships", 0)
+        isolated_count = len(structural.get("isolated_items", []))
+        cycles_count = len(structural.get("cycles", []))
+        project_name = ai_data.get("project_name", "未知项目")
 
         return SUMMARY_PROMPT_TEMPLATE.format(
-            round0_overview=round0_text or "（未提供）",
-            round1_domains=round1_text or "（未提供）",
-            domain_json=domain_json[:5000],
-            summary_cards=cards_text[:10000],
-            structural_features=structural_text[:2000],
-            spec_analysis=spec_analysis,
+            project_name=project_name,
+            total_items=len(items),
+            type_stats=type_stats,
+            domain_count=domain_count,
+            total_relationships=total_relationships,
+            isolated_count=isolated_count,
+            cycles_count=cycles_count,
         )
 
-    def _call_llm(self, llm: Any, prompt: str) -> str:
-        if hasattr(llm, "chat"):
-            return llm.chat(prompt)
-        elif hasattr(llm, "invoke"):
-            response = llm.invoke([{"role": "user", "content": prompt}])
-            return response.content if hasattr(response, "content") else str(response)
-        raise RuntimeError("不支持的 LLM 接口")
-
     def _parse_summary(self, response: str) -> Dict:
-        """从 LLM 响应中提取 JSON"""
-        # Try ```json block
         match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
         if match:
             try:
@@ -272,7 +197,6 @@ class AISummaryGenerationAgent(BaseAgent):
             except json.JSONDecodeError:
                 pass
 
-        # Try raw JSON
         match = re.search(r"\{[\s\S]*\"scores\"[\s\S]*\}", response)
         if match:
             try:
@@ -283,7 +207,6 @@ class AISummaryGenerationAgent(BaseAgent):
         return {"raw_response": response}
 
     def _heuristic_summary(self, cards: List[Dict], domain_mapping: Dict, structural: Dict) -> Dict:
-        """启发式摘要（无 LLM 时的 fallback）"""
         total_items = len(cards)
         items_with_issues = sum(1 for c in cards if c.get("issues"))
         total_issues = sum(len(c.get("issues", [])) for c in cards)
