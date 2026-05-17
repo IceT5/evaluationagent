@@ -39,6 +39,8 @@ class AIStageOrganizationAgent(BaseAgent):
         for domain in domains:
             domain_items = []
             for item_ref in domain.get("items", []):
+                if item_ref.get("type") == "spec_doc":
+                    continue  # spec_doc 由独立章节展示，不放入功能域
                 item_name = item_ref.get("name", "")
                 card = card_lookup.get(item_name, {})
 
@@ -84,4 +86,6 @@ class AIStageOrganizationAgent(BaseAgent):
         return {
             **state,
             "ai_organized_domain_details": result,
+            "ai_item_summary_cards": cards,    # 显式透传，防止 LangGraph Reducer 覆盖
+            "ai_assembled_data": assembled,    # 显式透传
         }

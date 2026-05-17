@@ -2,6 +2,7 @@
 
 消费摘要卡片 + 详细分析 + Final Summary 评分，生成完整 Markdown 报告。
 """
+import json
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -69,13 +70,45 @@ class AIReportGenerationAgent(BaseAgent):
 
         report_md = "\n\n".join(sections)
 
-        # Save report
+        # Save report and JSON artifacts
         if storage_dir:
             output_dir = Path(storage_dir) / "ai"
             output_dir.mkdir(parents=True, exist_ok=True)
+
+            # AI_ENGINEERING.md
             report_path = output_dir / "AI_ENGINEERING.md"
             report_path.write_text(report_md, encoding="utf-8")
             print(f"  [AIReport] 报告已保存: {report_path}")
+
+            # domain_mapping.json
+            domain_mapping = state.get("ai_domain_mapping_data") or {}
+            if domain_mapping:
+                (output_dir / "domain_mapping.json").write_text(
+                    json.dumps(domain_mapping, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+            # analysis_summary.json（Final Summary + item cards 摘要）
+            cards = state.get("ai_item_summary_cards") or []
+            if summary:
+                summary_json = {
+                    **{k: v for k, v in summary.items() if not k.startswith("_")},
+                    "item_cards": [
+                        {
+                            "name": c["name"],
+                            "responsibility": c.get("responsibility", ""),
+                            "boundary": c.get("boundary", ""),
+                            "issues": c.get("issues", []),
+                        }
+                        for c in cards
+                    ],
+                    "structural_features": state.get("ai_structural_features") or {},
+                }
+                (output_dir / "analysis_summary.json").write_text(
+                    json.dumps(summary_json, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                print(f"  [AIReport] analysis_summary.json 已保存")
 
         return {
             **state,
@@ -336,8 +369,22 @@ class AIReportGenerationAgent(BaseAgent):
             # 标注层级（根目录 vs 子目录）
             depth = path.count("/")
             level_label = "项目级规范" if depth == 0 else f"子系统规范（{'/'.join(path.split('/')[:-1])}）"
-            lines.append(f"### {name}（{level_label}）\n")
-            lines.append(detail.strip())
+            lines.append(f"> {level_label}\n")
+            # 降级 detail 内容的标题层级，避免与外层 ## 冲突
+            lines.append(self._demote_headings(detail.strip()))
             lines.append("")
 
         return "\n".join(lines) if len(lines) > 2 else ""
+
+    @staticmethod
+    def _demote_headings(text: str) -> str:
+        """将 ## 降为 ###，### 降为 ####，避免与外层章节标题冲突"""
+        result = []
+        for line in text.split("\n"):
+            if line.startswith("## "):
+                result.append("### " + line[3:])
+            elif line.startswith("### "):
+                result.append("#### " + line[4:])
+            else:
+                result.append(line)
+        return "\n".join(result)

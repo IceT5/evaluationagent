@@ -325,7 +325,15 @@ class CompareAgent(BaseAgent):
             "removed_domains": sorted(removed_domains),
         }
 
-        compare_md = self._generate_ai_compare_md(comparison_result, items_a, items_b)
+        # 加载 analysis_summary.json 做语义对比
+        summary_a = self._load_ai_summary(project_a, state.get("version_a"))
+        summary_b = self._load_ai_summary(project_b, state.get("version_b"))
+        semantic_diff = ""
+        if summary_a and summary_b and self.llm:
+            semantic_diff = self._analyze_ai_semantic_diff(project_a, project_b, summary_a, summary_b)
+            comparison_result["semantic_diff"] = semantic_diff
+
+        compare_md = self._generate_ai_compare_md(comparison_result, items_a, items_b, semantic_diff)
         compare_html = markdown_to_html(compare_md) if HAS_MARKDOWN else f"<pre>{compare_md}</pre>"
 
         comparison_id = self.storage.save_comparison(
@@ -399,7 +407,90 @@ class CompareAgent(BaseAgent):
         except Exception:
             return None
 
-    def _generate_ai_compare_md(self, comparison_result: Dict, items_a: Dict, items_b: Dict) -> str:
+    def _load_ai_summary(self, project_name: str, version_id: Optional[str] = None) -> Optional[Dict]:
+        """加载 AI analysis_summary.json"""
+        try:
+            version_dir = self.storage.get_version_dir(project_name, version_id)
+            if not version_dir:
+                return None
+            summary_path = Path(version_dir) / "ai" / "analysis_summary.json"
+            if not summary_path.exists():
+                return None
+            with open(summary_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    def _analyze_ai_semantic_diff(
+        self,
+        project_a: str,
+        project_b: str,
+        summary_a: Dict,
+        summary_b: Dict,
+    ) -> str:
+        """基于 analysis_summary.json 做 AI 工程化语义对比"""
+        if not self.llm or not HAS_LLM:
+            return ""
+
+        def _fmt_scores(s: Dict) -> str:
+            scores = s.get("scores", {})
+            lines = []
+            dim_names = {
+                "architecture_design": "架构设计",
+                "modularity": "模块化",
+                "documentation": "文档覆盖度",
+                "reusability": "复用性",
+                "maintainability": "可维护性",
+            }
+            for k, v in scores.items():
+                if isinstance(v, dict):
+                    lines.append(f"- {dim_names.get(k, k)}: {v.get('score', '?')}/10 — {v.get('rationale', '')}")
+            return "\n".join(lines) or "（无评分数据）"
+
+        def _fmt_list(items: list, key: str = "title") -> str:
+            return "\n".join(f"- {i.get(key, str(i))}" for i in items[:8]) or "（无）"
+
+        prompt = f"""## 项目 A: {project_a}
+
+### 评分
+{_fmt_scores(summary_a)}
+
+### 优势
+{_fmt_list(summary_a.get('strengths', []))}
+
+### 不足
+{_fmt_list(summary_a.get('weaknesses', []))}
+
+---
+
+## 项目 B: {project_b}
+
+### 评分
+{_fmt_scores(summary_b)}
+
+### 优势
+{_fmt_list(summary_b.get('strengths', []))}
+
+### 不足
+{_fmt_list(summary_b.get('weaknesses', []))}
+
+---
+
+请对比这两个项目的 AI 工程化成熟度，分析：
+1. 评分差异及原因
+2. 各自的架构优势
+3. 各自的主要问题
+4. 哪个项目的 AI 工程化实践更值得借鉴，以及具体原因
+
+请用结构化的 Markdown 格式回答，用中文。"""
+
+        system_prompt = "你是一个 AI 工程化架构专家，擅长分析项目的 AI Agent/Skill 配置质量和工程化成熟度。"
+        try:
+            return self.llm.chat(prompt, system_prompt)
+        except Exception:
+            return ""
+
+    def _generate_ai_compare_md(self, comparison_result: Dict, items_a: Dict, items_b: Dict, semantic_diff: str = "") -> str:
         """生成 AI 对比的 Markdown 报告"""
         lines = [
             f"# AI 工程化对比报告",
@@ -433,6 +524,10 @@ class CompareAgent(BaseAgent):
             lines.append(f"\n## 移除 Domains\n")
             for d in comparison_result["removed_domains"]:
                 lines.append(f"- {d}")
+
+        if semantic_diff:
+            lines.append(f"\n## 架构设计差异分析\n")
+            lines.append(semantic_diff)
 
         return "\n".join(lines)
 

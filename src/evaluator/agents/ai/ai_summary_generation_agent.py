@@ -21,7 +21,13 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
 - notable_observations 中的 items 必须是上方 Domain 结构中实际存在的 item 名称
 - strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（按 high/medium/low 优先级各至少 1 条）
 
-## Domain 结构
+## 全局概览（Round 0 分析结论）
+{round0_overview}
+
+## 功能域划分分析（Round 1 分析结论）
+{round1_domains}
+
+## Domain 结构（JSON）
 {domain_json}
 
 ## Items 摘要卡片（按 domain 分组）
@@ -129,8 +135,12 @@ class AISummaryGenerationAgent(BaseAgent):
         cards = state.get("ai_item_summary_cards") or []
         domain_mapping = state.get("ai_domain_mapping_data") or {}
         structural = state.get("ai_structural_features") or {}
+        llm = state.get("llm") or self.llm
+
+        print(f"  [AISummary] cards={len(cards)}, llm={'有' if llm else '无'}")
 
         if not cards:
+            print(f"  [AISummary] cards 为空，返回空摘要")
             return {
                 **state,
                 "ai_analysis_summary": self._empty_summary(),
@@ -147,15 +157,23 @@ class AISummaryGenerationAgent(BaseAgent):
                 spec_parts.append(f"### {spec['name']}\n{detail[:5000]}")
         spec_analysis = "\n\n".join(spec_parts) if spec_parts else "（未检测到规范文档分析结果）"
 
-        llm = state.get("llm") or self.llm
+        # 提取 Round 0/1 输出文本
+        rounds_data = state.get("ai_rounds_data") or {}
+        round_texts: Dict[str, str] = {}
+        for r in rounds_data.get("rounds", []):
+            round_texts[r.get("round_id", "")] = r.get("response", "")
+        round0_text = round_texts.get("round_0", "")[:3000]
+        round1_text = round_texts.get("round_1", "")[:3000]
+
         if not llm:
+            print(f"  [AISummary] llm 为空，使用启发式摘要")
             return {
                 **state,
                 "ai_analysis_summary": self._heuristic_summary(cards, domain_mapping, structural),
             }
 
         # Build prompt
-        prompt = self._build_prompt(cards, domain_mapping, structural, spec_analysis)
+        prompt = self._build_prompt(cards, domain_mapping, structural, spec_analysis, round0_text, round1_text)
 
         try:
             response = self._call_llm(llm, prompt)
@@ -176,6 +194,8 @@ class AISummaryGenerationAgent(BaseAgent):
     def _build_prompt(
         self, cards: List[Dict], domain_mapping: Dict, structural: Dict,
         spec_analysis: str = "（未检测到规范文档分析结果）",
+        round0_text: str = "",
+        round1_text: str = "",
     ) -> str:
         # Domain JSON (compact)
         domain_json = json.dumps(
@@ -226,6 +246,8 @@ class AISummaryGenerationAgent(BaseAgent):
         # spec_analysis passed as parameter
 
         return SUMMARY_PROMPT_TEMPLATE.format(
+            round0_overview=round0_text or "（未提供）",
+            round1_domains=round1_text or "（未提供）",
             domain_json=domain_json[:5000],
             summary_cards=cards_text[:10000],
             structural_features=structural_text[:2000],
