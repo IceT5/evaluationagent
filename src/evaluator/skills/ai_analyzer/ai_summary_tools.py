@@ -40,6 +40,14 @@ class ListItemsSummaryTool(BaseTool):
         type_map = {i["name"]: i.get("type", "") for i in items}
         card_map = {c["name"]: c for c in self.summary_cards}
 
+        # 统计每个 item 被调用的次数（incoming）
+        all_pairs = self.ai_data.get("relationships", {}).get("all_pairs", [])
+        incoming_count: Dict[str, int] = {}
+        for pair in all_pairs:
+            tgt = pair.get("to", "")
+            if tgt:
+                incoming_count[tgt] = incoming_count.get(tgt, 0) + 1
+
         result = []
         for name, itype in type_map.items():
             if item_type and itype != item_type:
@@ -53,6 +61,7 @@ class ListItemsSummaryTool(BaseTool):
                 "boundary": card.get("boundary", ""),
                 "issues_count": len(issues),
                 "issues": [f"[{i.get('severity','?').upper()}] {i.get('description','')}" for i in issues[:3]],
+                "incoming_calls": incoming_count.get(name, 0),  # 被多少个 item 调用
             })
         return result
 
