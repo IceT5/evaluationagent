@@ -31,11 +31,12 @@ from evaluator.cli.context import ConversationContext, get_context
 from storage import StorageManager
 
 try:
-    from evaluator.llm import LLMClient
+    from evaluator.llm import LLMClient, get_default_client
     HAS_LLM = True
 except ImportError:
     HAS_LLM = False
     LLMClient = None
+    get_default_client = None
 
 try:
     from evaluator.core.interrupt import interrupt_controller, InterruptException
@@ -774,13 +775,12 @@ class CommandHandler:
         try:
             from evaluator.core.background import background
             state_copy = state.copy()
-            
-            if not state_copy.get("llm") and state_copy.get("llm_config"):
-                from evaluator.llm import LLMClient
+
+            if not state_copy.get("llm") and HAS_LLM and get_default_client:
                 try:
-                    state_copy["llm"] = LLMClient(**state_copy.get("llm_config", {}))
-                except Exception:
-                    pass
+                    state_copy["llm"] = get_default_client()
+                except Exception as e:
+                    print(f"  [Background] LLM 初始化失败: {e}")
             
             background.submit_intelligence(state_copy)
             self.output_func(f"  [Background] 智能分析将在后台执行，完成后可使用 /insights 查看结果")
@@ -1663,11 +1663,11 @@ def run_cli():
         from prompt_toolkit.history import InMemoryHistory
         
         llm_client = None
-        if HAS_LLM and LLMClient and os.getenv("OPENAI_API_KEY"):
+        if HAS_LLM and get_default_client:
             try:
-                llm_client = LLMClient()
-            except Exception:
-                pass
+                llm_client = get_default_client()
+            except Exception as e:
+                print(f"  警告: LLM 初始化失败: {e}")
         
         commands = ["analyze", "compare", "list", "show", "delete", "analyzers",
                    "insights", "recommend", "similar", "help", "version", "quit", "exit", "clear"]
@@ -1751,11 +1751,11 @@ def run_cli():
 def run_cli_simple():
     """简单的 CLI（无 prompt_toolkit）"""
     llm_client = None
-    if HAS_LLM and LLMClient and os.getenv("OPENAI_API_KEY"):
+    if HAS_LLM and get_default_client:
         try:
-            llm_client = LLMClient()
-        except Exception:
-            pass
+            llm_client = get_default_client()
+        except Exception as e:
+            print(f"  警告: LLM 初始化失败: {e}")
     
     handler = CommandHandler(llm_client=llm_client)
     

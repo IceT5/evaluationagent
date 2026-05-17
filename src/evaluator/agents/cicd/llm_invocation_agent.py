@@ -755,10 +755,6 @@ class LLMInvocationAgent(BaseAgent):
             },
         }
         
-        if self.llm is None and HAS_LLM:
-            from evaluator.llm import get_default_client
-            self.llm = get_default_client()
-        
         output_dir = Path(storage_dir) if storage_dir else Path(str(state.get("project_path", ".")))
 
         cicd_dir = output_dir / "cicd"

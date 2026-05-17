@@ -14,11 +14,12 @@ except ImportError:
     HAS_LANGGRAPH = False
 
 try:
-    from evaluator.llm import LLMClient
+    from evaluator.llm import LLMClient, get_default_client
     HAS_LLM = True
 except ImportError:
     HAS_LLM = False
     LLMClient = None
+    get_default_client = None
 
 from evaluator.state import EvaluatorState
 from evaluator.config import resolve_interactive_mode
@@ -155,11 +156,11 @@ def create_main_graph(
     )
     
     llm = None
-    if llm_config and HAS_LLM:
+    if HAS_LLM and get_default_client:
         try:
-            llm = LLMClient(**llm_config)
-        except Exception:
-            pass
+            llm = get_default_client()
+        except Exception as e:
+            print(f"  警告: LLM 初始化失败: {e}")
     
     storage = StorageManager(data_dir=storage_dir) if storage_dir else StorageManager()
     

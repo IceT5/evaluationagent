@@ -136,13 +136,6 @@ class AISummaryGenerationAgent(BaseAgent):
         domain_mapping = state.get("ai_domain_mapping_data") or {}
         structural = state.get("ai_structural_features") or {}
         llm = state.get("llm") or self.llm
-        if llm is None:
-            try:
-                from evaluator.llm import get_default_client
-                llm = get_default_client()
-                self.llm = llm
-            except Exception:
-                pass
 
         print(f"  [AISummary] cards={len(cards)}, llm={'有' if llm else '无'}")
 
