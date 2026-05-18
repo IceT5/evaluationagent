@@ -489,6 +489,9 @@ def _parse_frontmatter_lite(content: str) -> Tuple[str, List[str]]:
 
     in_fm = False
     in_tools = False
+    in_block_desc = False  # 是否在读取 YAML 块标量 description（> 或 |）
+    block_lines: List[str] = []
+
     for line in content.split("\n"):
         stripped = line.strip()
         if stripped == "---":
@@ -497,9 +500,28 @@ def _parse_frontmatter_lite(content: str) -> Tuple[str, List[str]]:
             in_fm = True
             continue
         if in_fm:
+            if in_block_desc:
+                # 块标量续行：有缩进则继续收集，否则结束
+                if line.startswith(" ") or line.startswith("\t"):
+                    block_lines.append(stripped)
+                    continue
+                else:
+                    # 块标量结束，拼接为单行
+                    desc = " ".join(block_lines).strip()
+                    in_block_desc = False
+                    block_lines = []
+                    # 继续处理当前行（不 continue）
+
             if stripped.startswith("description:"):
-                desc = stripped[len("description:"):].strip().strip('"').strip("'")
-                in_tools = False
+                raw = stripped[len("description:"):].strip().strip('"').strip("'")
+                if raw in (">", "|", ">-", "|-"):
+                    # YAML 块标量，后续缩进行是实际内容
+                    in_block_desc = True
+                    block_lines = []
+                    in_tools = False
+                else:
+                    desc = raw
+                    in_tools = False
             elif stripped.startswith("tools:"):
                 in_tools = True
             elif in_tools and stripped.startswith("- "):
@@ -508,6 +530,10 @@ def _parse_frontmatter_lite(content: str) -> Tuple[str, List[str]]:
                     tools.append(tool_name)
             elif stripped and not stripped.startswith("-") and ":" in stripped:
                 in_tools = False
+
+    # 如果文件在块标量中结束
+    if in_block_desc and block_lines:
+        desc = " ".join(block_lines).strip()
 
     return desc, tools
 
