@@ -502,7 +502,7 @@ class ReporterAgent(BaseAgent):
             nav_items.append(f'<li><a href="#{anchor}" class="nav-link" data-section="{anchor}">{layer_name}</a></li>')
 
         if has_ai:
-            nav_items.append('<li><a href="#ai-analysis" class="nav-link" data-section="ai-analysis">AI 分析</a></li>')
+            pass  # AI 分析有独立页签，不加入 CICD 侧边栏导航
 
         nav_items.extend([
             '<li><a href="#scripts" class="nav-link" data-section="scripts">脚本目录索引</a></li>',
@@ -519,7 +519,24 @@ class ReporterAgent(BaseAgent):
         
         css = self._generate_css()
         js = self._generate_js(architecture_data, workflow_details, statistics, workflow_jobs, ai_summary=ai_summary)
-        
+
+        # 页签头部（仅 has_ai 时显示）
+        tab_header = ''
+        tab_cicd_open = ''
+        tab_cicd_close = ''
+        tab_ai_html = ''
+        if has_ai:
+            tab_header = f'''
+    <div class="tab-header">
+        <button class="tab-btn active" data-tab="cicd" onclick="switchTab('cicd')">CI/CD 分析</button>
+        <button class="tab-btn" data-tab="ai" onclick="switchTab('ai')">AI 工程化分析</button>
+    </div>'''
+            tab_cicd_open = '<div id="tab-cicd" class="tab-pane active">'
+            tab_cicd_close = '</div><!-- /tab-cicd -->'
+            tab_ai_html = self._generate_ai_tab_html(
+                project_name, ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {}
+            )
+
         html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -546,12 +563,12 @@ class ReporterAgent(BaseAgent):
         </div>
         <div id="search-results" class="search-results"></div>
     </div>
-    
+
     <!-- 面包屑 -->
     <div id="breadcrumb" class="breadcrumb">
         <span class="breadcrumb-item" data-section="top">首页</span>
     </div>
-    
+
     <!-- 节点详情面板 -->
     <div id="node-popover" class="node-popover">
         <div class="popover-header">
@@ -569,7 +586,8 @@ class ReporterAgent(BaseAgent):
             <span class="popover-link" onclick="jumpToDetail()">点击查看详情 →</span>
         </div>
     </div>
-    
+    {tab_header}
+    {tab_cicd_open}
     <div class="container">
         <nav class="sidebar">
             <h1>📋 {project_name}</h1>
@@ -627,9 +645,6 @@ class ReporterAgent(BaseAgent):
             <!-- 各阶段详情 -->
             {stage_contents}
 
-            <!-- AI 分析 -->
-            {self._generate_ai_section(ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {}) if has_ai else ''}
-
             <!-- 脚本目录索引 -->
             <section id="scripts" class="section" data-title="脚本目录索引">
                 <div class="section-header">
@@ -664,7 +679,9 @@ class ReporterAgent(BaseAgent):
             </section>
         </main>
     </div>
-    
+    {tab_cicd_close}
+    {tab_ai_html}
+
     <!-- 返回顶部 -->
     <button id="back-to-top" class="back-to-top">↑</button>
     
@@ -676,6 +693,58 @@ class ReporterAgent(BaseAgent):
         return html
     
     # ========== AI 分析 HTML 生成 ==========
+
+    def _generate_ai_tab_html(
+        self,
+        project_name: str,
+        ai_organized: dict,
+        ai_summary: dict,
+        ai_data: dict,
+        ai_structural: dict,
+    ) -> str:
+        """生成独立的 AI 工程化分析页签 HTML（有自己的 sidebar + main）"""
+        # 构建 AI 侧边栏导航
+        ai_nav_items = ['<li><a href="#ai-overview" class="ai-nav-link" data-section="ai-overview">概览</a></li>']
+        for domain in ai_organized.get("domains", []):
+            domain_id = domain.get("id", "").replace(" ", "-")
+            domain_name = domain.get("name", "")
+            if domain_id and domain_name:
+                ai_nav_items.append(
+                    f'<li><a href="#ai-domain-{domain_id}" class="ai-nav-link" data-section="ai-domain-{domain_id}">{domain_name}</a></li>'
+                )
+        ai_nav_items.append('<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">规范文档</a></li>')
+        ai_nav_items.append('<li><a href="#ai-structural" class="ai-nav-link" data-section="ai-structural">结构特征</a></li>')
+        ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
+
+        stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
+        domain_html = self._generate_ai_domain_contents(ai_organized)
+        summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
+
+        return f'''
+<div id="tab-ai" class="tab-pane">
+    <div class="container">
+        <nav class="sidebar">
+            <h1>📋 {project_name}</h1>
+            <p style="font-size: 12px; color: #a0a0a0; margin-bottom: 15px;">AI 工程化分析报告</p>
+            <ul class="nav-list">
+                {''.join(ai_nav_items)}
+            </ul>
+        </nav>
+        <main class="main">
+            <section id="ai-overview" class="section" data-title="AI 工程化概览">
+                <div class="section-header">
+                    <h2>AI 工程化概览</h2>
+                    <button class="toggle-btn" data-target="ai-overview-content">折叠</button>
+                </div>
+                <div id="ai-overview-content" class="section-content">
+                    {stats_html}
+                </div>
+            </section>
+            {domain_html}
+            {summary_html}
+        </main>
+    </div>
+</div><!-- /tab-ai -->'''
 
     def _generate_ai_section(
         self,
@@ -1486,6 +1555,33 @@ class ReporterAgent(BaseAgent):
         }
         .back-to-top.visible { opacity: 1; visibility: visible; }
         .back-to-top:hover { background: #2980b9; transform: translateY(-3px); }
+
+        /* 多页签 */
+        .tab-header {
+            position: sticky;
+            top: 0;
+            z-index: 200;
+            display: flex;
+            background: var(--darker);
+            border-bottom: 2px solid #2c3e6e;
+            padding: 0 20px;
+        }
+        .tab-btn {
+            padding: 12px 28px;
+            background: none;
+            border: none;
+            color: #a0a0c0;
+            font-size: 14px;
+            font-weight: 500;
+            cursor: pointer;
+            border-bottom: 3px solid transparent;
+            margin-bottom: -2px;
+            transition: all 0.2s;
+        }
+        .tab-btn:hover { color: #fff; }
+        .tab-btn.active { color: var(--primary); border-bottom-color: var(--primary); }
+        .tab-pane { display: none; }
+        .tab-pane.active { display: block; }
         
         /* 阶段内容 */
         .stage-section {
@@ -2329,6 +2425,16 @@ class ReporterAgent(BaseAgent):
                     }}
                 }});
             }}
+        }}
+
+        // 多页签切换
+        function switchTab(tabName) {{
+            document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+            document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+            const pane = document.getElementById('tab-' + tabName);
+            if (pane) pane.classList.add('active');
+            const btn = document.querySelector('.tab-btn[data-tab="' + tabName + '"]');
+            if (btn) btn.classList.add('active');
         }}
 '''
     

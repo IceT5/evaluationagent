@@ -53,15 +53,15 @@ class AIReportGenerationAgent(BaseAgent):
         detail_sections = self._build_detail_sections(organized)
         sections.extend(detail_sections)
 
-        # 4. Structural features (孤立 items、循环依赖、统计表)
-        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data)
-        if structural_section:
-            sections.append(structural_section)
-
-        # 5. Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
+        # 4. Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
         spec_section = self._build_spec_section(assembled, ai_data)
         if spec_section:
             sections.append(spec_section)
+
+        # 5. Structural features (孤立 items、循环依赖、统计表)
+        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data)
+        if structural_section:
+            sections.append(structural_section)
 
         # 6. Scores and recommendations (from summary)
         summary_section = self._build_summary_section(summary)
