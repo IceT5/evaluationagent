@@ -33,13 +33,15 @@ def _extract_issues(content: str) -> List[Dict[str, str]]:
     for line in issues_text.split("\n"):
         line = line.strip()
         if line.startswith("- **"):
-            severity = "unknown"
-            if "[Critical]" in line:
+            line_upper = line.upper()
+            if "[CRITICAL]" in line_upper:
                 severity = "critical"
-            elif "[Major]" in line:
+            elif "[MAJOR]" in line_upper:
                 severity = "major"
-            elif "[Minor]" in line:
+            elif "[MINOR]" in line_upper:
                 severity = "minor"
+            else:
+                severity = "minor"  # 未知级别 fallback 到 minor
             # Extract description
             desc = re.sub(r"^\s*-\s*\*\*\[?\w+\]?\*\*\s*", "", line)
             if desc:

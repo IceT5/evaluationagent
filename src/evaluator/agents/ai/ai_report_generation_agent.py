@@ -44,27 +44,33 @@ class AIReportGenerationAgent(BaseAgent):
         if overview:
             sections.append(overview)
 
-        # 2. Domain division (from organized data)
-        domain_section = self._build_domain_section(organized)
+        # 计算 Round 0 已用的顶级编号数，后续章节从此续编
+        next_num = self._count_top_level_sections(overview) + 1
+
+        # Domain division (from organized data)
+        domain_section = self._build_domain_section(organized, next_num)
         if domain_section:
             sections.append(domain_section)
+            next_num += 1
 
-        # 3. Detailed analysis by domain
-        detail_sections = self._build_detail_sections(organized)
+        # Detailed analysis by domain
+        detail_sections, next_num = self._build_detail_sections(organized, next_num)
         sections.extend(detail_sections)
 
-        # 4. Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
-        spec_section = self._build_spec_section(assembled, ai_data)
+        # Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
+        spec_section = self._build_spec_section(assembled, ai_data, next_num)
         if spec_section:
             sections.append(spec_section)
+            next_num += 1
 
-        # 5. Structural features (孤立 items、循环依赖、统计表)
-        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data)
+        # Structural features (孤立 items、循环依赖、统计表)
+        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data, next_num)
         if structural_section:
             sections.append(structural_section)
+            next_num += 1
 
-        # 6. Scores and recommendations (from summary)
-        summary_section = self._build_summary_section(summary)
+        # Scores and recommendations (from summary)
+        summary_section = self._build_summary_section(summary, next_num)
         if summary_section:
             sections.append(summary_section)
 
@@ -128,13 +134,20 @@ class AIReportGenerationAgent(BaseAgent):
                     return response.strip()
         return ""
 
-    def _build_domain_section(self, organized: Dict) -> str:
+    def _count_top_level_sections(self, text: str) -> int:
+        """统计文本中 ## 顶级标题的数量（用于续编编号）"""
+        if not text:
+            return 0
+        import re
+        return len(re.findall(r'^## ', text, re.MULTILINE))
+
+    def _build_domain_section(self, organized: Dict, section_num: int = 6) -> str:
         """构建域划分章节"""
         domains = organized.get("domains", [])
         if not domains:
             return ""
 
-        lines = ["## 功能域划分\n"]
+        lines = [f"## {section_num}. 功能域划分\n"]
         lines.append("| 域名 | Item 数量 | 说明 |")
         lines.append("|------|----------|------|")
 
@@ -151,20 +164,23 @@ class AIReportGenerationAgent(BaseAgent):
         # Cross-domain links
         links = organized.get("cross_domain_links", [])
         if links:
-            lines.append("### 跨域关系\n")
+            lines.append(f"### {section_num}.1 跨域关系\n")
             for link in links:
                 lines.append(f"- {link.get('source', '')} → {link.get('target', '')}: {link.get('reason', '')}")
             lines.append("")
 
         return "\n".join(lines)
 
-    def _build_detail_sections(self, organized: Dict) -> list:
+    def _build_detail_sections(self, organized: Dict, start_num: int = 7):
         """构建各域详细分析（完全从 summary_cards 结构化字段渲染）"""
         sections = []
+        section_num = start_num
         for domain in organized.get("domains", []):
-            lines = [f"## {domain.get('name', '未命名域')}\n"]
+            lines = [f"## {section_num}. {domain.get('name', '未命名域')}\n"]
+            item_num = 1
             for item in domain.get("items", []):
-                lines.append(f"### {item['name']}\n")
+                lines.append(f"### {section_num}.{item_num} {item['name']}\n")
+                item_num += 1
 
                 if item.get("responsibility"):
                     lines.append("#### 职责\n")
@@ -205,14 +221,16 @@ class AIReportGenerationAgent(BaseAgent):
                     lines.append("")
 
             sections.append("\n".join(lines))
-        return sections
+            section_num += 1
+        return sections, section_num
 
-    def _build_summary_section(self, summary: Dict) -> str:
+    def _build_summary_section(self, summary: Dict, section_num: int = 0) -> str:
         """构建评分与建议章节"""
         if not summary:
             return ""
 
-        lines = ["## 评分与建议\n"]
+        prefix = f"{section_num}. " if section_num else ""
+        lines = [f"## {prefix}评分与建议\n"]
 
         # Scores
         scores = summary.get("scores", {})
@@ -283,12 +301,13 @@ class AIReportGenerationAgent(BaseAgent):
 
         return "\n".join(lines)
 
-    def _build_structural_section(self, structural: Dict, ai_data: Dict) -> str:
+    def _build_structural_section(self, structural: Dict, ai_data: Dict, section_num: int = 0) -> str:
         """构建结构特征分析章节（统计表 + 孤立 items + 循环依赖）"""
         if not structural:
             return ""
 
-        lines = ["## 结构特征分析\n"]
+        prefix = f"{section_num}. " if section_num else ""
+        lines = [f"## {prefix}结构特征分析\n"]
 
         # 统计表
         total_items = structural.get("total_items", 0)
@@ -350,14 +369,15 @@ class AIReportGenerationAgent(BaseAgent):
 
         return "\n".join(lines)
 
-    def _build_spec_section(self, assembled: Dict, ai_data: Dict) -> str:
+    def _build_spec_section(self, assembled: Dict, ai_data: Dict, section_num: int = 0) -> str:
         """构建规范文档概要分析章节（直接从 detailed_analyses 读取，不经过 summary 截断）"""
         spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
         if not spec_items:
             return ""
 
         detailed = assembled.get("detailed_analyses", {})
-        lines = ["## 规范文档概要分析\n"]
+        prefix = f"{section_num}. " if section_num else ""
+        lines = [f"## {prefix}规范文档概要分析\n"]
 
         for spec in spec_items:
             name = spec["name"]
