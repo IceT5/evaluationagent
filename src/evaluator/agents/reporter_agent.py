@@ -134,6 +134,7 @@ class ReporterAgent(BaseAgent):
         ai_data = state.get("ai_data") or {}
         ai_structural = state.get("ai_structural_features") or {}
         ai_rounds_data = state.get("ai_rounds_data") or {}
+        ai_assembled = state.get("ai_assembled_data") or {}
         has_ai = bool(state.get("ai_report_md"))
 
         print("\n[2/3] 生成交互式 HTML...")
@@ -539,6 +540,7 @@ class ReporterAgent(BaseAgent):
             tab_ai_html = self._generate_ai_tab_html(
                 project_name, ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {},
                 rounds_data=ai_rounds_data,
+                assembled_data=ai_assembled,
             )
 
         html = f'''<!DOCTYPE html>
@@ -706,9 +708,11 @@ class ReporterAgent(BaseAgent):
         ai_data: dict,
         ai_structural: dict,
         rounds_data: dict = None,
+        assembled_data: dict = None,
     ) -> str:
         """生成独立的 AI 工程化分析页签 HTML（有自己的 sidebar + main）"""
         rounds_data = rounds_data or {}
+        assembled_data = assembled_data or {}
 
         # 构建 AI 侧边栏导航（统一用 _to_anchor(domain_name)）
         ai_nav_items = ['<li><a href="#ai-overview" class="ai-nav-link" data-section="ai-overview">概览</a></li>']
@@ -734,6 +738,8 @@ class ReporterAgent(BaseAgent):
 
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
         domain_html = self._generate_ai_domain_contents(ai_organized)
+        spec_html = self._generate_ai_spec_section(assembled_data, ai_data)
+        structural_html = self._generate_ai_structural_section(ai_structural, ai_data)
         summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
 
         return f'''
@@ -766,10 +772,119 @@ class ReporterAgent(BaseAgent):
                 </div>
             </section>
             {domain_html}
-            {summary_html}
+            {spec_html}
+            {structural_html}
+            <section id="ai-scores" class="section" data-title="评分与建议">
+                <div class="section-header">
+                    <h2>评分与建议</h2>
+                    <button class="toggle-btn" data-target="ai-scores-content">折叠</button>
+                </div>
+                <div id="ai-scores-content" class="section-content">
+                    {summary_html}
+                </div>
+            </section>
         </main>
     </div>
 </div><!-- /tab-ai -->'''
+
+    def _generate_ai_spec_section(self, assembled_data: dict, ai_data: dict) -> str:
+        """生成规范文档概要分析 section"""
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
+        if not spec_items:
+            return ""
+        detailed = assembled_data.get("detailed_analyses", {})
+        parts = []
+        for spec in spec_items:
+            name = spec["name"]
+            path = spec.get("path", "")
+            detail = detailed.get(name, "")
+            if not detail:
+                continue
+            depth = path.count("/")
+            level_label = "项目级规范" if depth == 0 else f"子系统规范（{'/'.join(path.split('/')[:-1])}）"
+            parts.append(f'<div class="workflow-card" style="margin-bottom:12px">'
+                         f'<div class="workflow-card-header"><h4>{self._escape_html(name)}'
+                         f' <span style="font-size:12px;color:#a0a0c0">({level_label})</span></h4>'
+                         f'<span class="toggle-hint">点击展开详情</span></div>'
+                         f'<div class="workflow-card-body collapsed">{self._md_to_html(detail)}</div></div>')
+        if not parts:
+            return ""
+        return f'''
+            <section id="ai-spec" class="section" data-title="规范文档概要分析">
+                <div class="section-header">
+                    <h2>规范文档概要分析</h2>
+                    <button class="toggle-btn" data-target="ai-spec-content">折叠</button>
+                </div>
+                <div id="ai-spec-content" class="section-content">
+                    {"".join(parts)}
+                </div>
+            </section>'''
+
+    def _generate_ai_structural_section(self, ai_structural: dict, ai_data: dict) -> str:
+        """生成结构特征分析 section"""
+        if not ai_structural:
+            return ""
+        items = ai_data.get("items", [])
+        type_counts: dict = {}
+        for item in items:
+            t = item.get("type", "unknown")
+            type_counts[t] = type_counts.get(t, 0) + 1
+        relationships = ai_data.get("relationships", {})
+        rel_type_counts = {
+            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
+            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
+            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
+            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
+        }
+        total_items = ai_structural.get("total_items", len(items))
+        total_rels = ai_structural.get("total_relationships", 0)
+        isolated = ai_structural.get("isolated_items", [])
+        cycles = ai_structural.get("cycles", [])
+
+        # 统计表
+        type_rows = "".join(f"<tr><td>{t}</td><td>{c}</td></tr>" for t, c in sorted(type_counts.items()))
+        rel_rows = "".join(f"<tr><td>{t}</td><td>{c}</td></tr>" for t, c in rel_type_counts.items() if c > 0)
+        stats_table = f'''
+        <table style="width:auto;margin-bottom:16px">
+            <tr><th>指标</th><th>数量</th></tr>
+            <tr><td>总 items</td><td>{total_items}</td></tr>
+            {type_rows}
+            <tr><td>总调用关系</td><td>{total_rels}</td></tr>
+            {rel_rows}
+            <tr><td>孤立 items</td><td>{len(isolated)}</td></tr>
+            <tr><td>循环依赖</td><td>{len(cycles)}</td></tr>
+        </table>'''
+
+        # 孤立 items
+        item_type_map = {i["name"]: i.get("type", "") for i in items}
+        isolated_rows = "".join(
+            f"<tr><td>{self._escape_html(n)}</td><td>{self._escape_html(item_type_map.get(n,''))}</td></tr>"
+            for n in isolated
+        )
+        isolated_html = ""
+        if isolated:
+            isolated_html = f'<h4 style="margin:16px 0 8px">孤立 Items</h4><p style="color:#a0a0c0;font-size:13px;margin-bottom:8px">以下 item 未参与任何调用关系，建议核实是否为预期设计。</p><table><tr><th>Item</th><th>类型</th></tr>{isolated_rows}</table>'
+
+        # 循环依赖
+        cycles_html = ""
+        if cycles:
+            cycle_items = "".join(f"<li>{' → '.join(self._escape_html(n) for n in c)}</li>" for c in cycles)
+            cycles_html = f'<h4 style="margin:16px 0 8px">循环依赖</h4><ul>{cycle_items}</ul>'
+        else:
+            cycles_html = '<h4 style="margin:16px 0 8px">循环依赖</h4><p style="color:#2ecc71">未检测到循环依赖。</p>'
+
+        return f'''
+            <section id="ai-structural" class="section" data-title="结构特征分析">
+                <div class="section-header">
+                    <h2>结构特征分析</h2>
+                    <button class="toggle-btn" data-target="ai-structural-content">折叠</button>
+                </div>
+                <div id="ai-structural-content" class="section-content">
+                    {stats_table}
+                    {isolated_html}
+                    {cycles_html}
+                </div>
+            </section>'''
 
     def _generate_ai_section(
         self,
@@ -894,7 +1009,7 @@ class ReporterAgent(BaseAgent):
                 if boundary:
                     body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
                 if detail_md:
-                    body_parts.append(f'<div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
+                    body_parts.append(f'<div class="ai-subsection-title">详细分析</div><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
                 if call_relations:
                     body_parts.append(f'<div class="ai-call-relations"><strong>调用关系：</strong>{self._md_to_html(call_relations)}</div>')
                 if issues:
@@ -1590,6 +1705,34 @@ class ReporterAgent(BaseAgent):
         }
         .back-to-top.visible { opacity: 1; visibility: visible; }
         .back-to-top:hover { background: #2980b9; transform: translateY(-3px); }
+
+        /* AI 详细分析样式 */
+        .ai-subsection-title {
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--primary);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin: 16px 0 8px;
+            padding-bottom: 4px;
+            border-bottom: 1px solid #2c3e6e;
+        }
+        .ai-detail-content { font-size: 14px; line-height: 1.7; }
+        .ai-detail-content strong {
+            display: block;
+            color: #c0d0f0;
+            font-size: 13px;
+            font-weight: 600;
+            margin: 14px 0 4px;
+            padding-left: 8px;
+            border-left: 3px solid var(--primary);
+        }
+        .ai-detail-content p { margin: 4px 0 8px; }
+        .ai-detail-content ol, .ai-detail-content ul { margin: 4px 0 8px; padding-left: 20px; }
+        .ai-call-relations { margin-top: 12px; font-size: 14px; }
+        .ai-call-relations p { margin: 2px 0; }
+        .ai-issues { margin-top: 12px; }
+        .ai-evidence-list { margin-top: 12px; padding-left: 16px; font-size: 13px; color: #a0a0c0; }
 
         /* 多页签 */
         .tab-header {
