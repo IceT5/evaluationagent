@@ -1009,7 +1009,7 @@ class ReporterAgent(BaseAgent):
                 if boundary:
                     body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
                 if detail_md:
-                    body_parts.append(f'<div class="ai-subsection-title">详细分析</div><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
+                    body_parts.append(f'<p><strong>详细分析：</strong></p><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
                 if call_relations:
                     body_parts.append(f'<div class="ai-call-relations"><strong>调用关系：</strong>{self._md_to_html(call_relations)}</div>')
                 if issues:
@@ -1707,17 +1707,7 @@ class ReporterAgent(BaseAgent):
         .back-to-top:hover { background: #2980b9; transform: translateY(-3px); }
 
         /* AI 详细分析样式 */
-        .ai-subsection-title {
-            font-size: 13px;
-            font-weight: 600;
-            color: var(--primary);
-            text-transform: uppercase;
-            letter-spacing: 0.05em;
-            margin: 16px 0 8px;
-            padding-bottom: 4px;
-            border-bottom: 1px solid #2c3e6e;
-        }
-        .ai-detail-content { font-size: 14px; line-height: 1.7; }
+        .ai-detail-content { font-size: 14px; line-height: 1.7; margin-top: 4px; }
         .ai-detail-content strong {
             display: block;
             color: #c0d0f0;
