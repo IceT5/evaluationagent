@@ -133,6 +133,7 @@ class ReporterAgent(BaseAgent):
         ai_summary = state.get("ai_analysis_summary") or {}
         ai_data = state.get("ai_data") or {}
         ai_structural = state.get("ai_structural_features") or {}
+        ai_rounds_data = state.get("ai_rounds_data") or {}
         has_ai = bool(state.get("ai_report_md"))
 
         print("\n[2/3] 生成交互式 HTML...")
@@ -534,7 +535,8 @@ class ReporterAgent(BaseAgent):
             tab_cicd_open = '<div id="tab-cicd" class="tab-pane active">'
             tab_cicd_close = '</div><!-- /tab-cicd -->'
             tab_ai_html = self._generate_ai_tab_html(
-                project_name, ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {}
+                project_name, ai_organized or {}, ai_summary or {}, ai_data or {}, ai_structural or {},
+                rounds_data=ai_rounds_data,
             )
 
         html = f'''<!DOCTYPE html>
@@ -701,20 +703,32 @@ class ReporterAgent(BaseAgent):
         ai_summary: dict,
         ai_data: dict,
         ai_structural: dict,
+        rounds_data: dict = None,
     ) -> str:
         """生成独立的 AI 工程化分析页签 HTML（有自己的 sidebar + main）"""
-        # 构建 AI 侧边栏导航
+        rounds_data = rounds_data or {}
+
+        # 构建 AI 侧边栏导航（统一用 _to_anchor(domain_name)）
         ai_nav_items = ['<li><a href="#ai-overview" class="ai-nav-link" data-section="ai-overview">概览</a></li>']
         for domain in ai_organized.get("domains", []):
-            domain_id = domain.get("id", "").replace(" ", "-")
             domain_name = domain.get("name", "")
-            if domain_id and domain_name:
+            if domain_name:
+                anchor = self._to_anchor(domain_name)
                 ai_nav_items.append(
-                    f'<li><a href="#ai-domain-{domain_id}" class="ai-nav-link" data-section="ai-domain-{domain_id}">{domain_name}</a></li>'
+                    f'<li><a href="#ai-domain-{anchor}" class="ai-nav-link" data-section="ai-domain-{anchor}">{self._escape_html(domain_name)}</a></li>'
                 )
         ai_nav_items.append('<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">规范文档</a></li>')
         ai_nav_items.append('<li><a href="#ai-structural" class="ai-nav-link" data-section="ai-structural">结构特征</a></li>')
         ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
+
+        # 提取 Round 0 文本作为概览内容
+        round0_html = ""
+        for r in rounds_data.get("rounds", []):
+            if r.get("round_id") == "round_0":
+                text = r.get("response", "")
+                if text:
+                    round0_html = self._md_to_html(text)
+                break
 
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
         domain_html = self._generate_ai_domain_contents(ai_organized)
@@ -724,8 +738,16 @@ class ReporterAgent(BaseAgent):
 <div id="tab-ai" class="tab-pane">
     <div class="container">
         <nav class="sidebar">
-            <h1>📋 {project_name}</h1>
+            <h1>📋 {self._escape_html(project_name)}</h1>
             <p style="font-size: 12px; color: #a0a0a0; margin-bottom: 15px;">AI 工程化分析报告</p>
+            <div style="margin-bottom: 12px; position: relative;">
+                <input type="text" id="ai-search-input" placeholder="搜索 items..." autocomplete="off"
+                    style="width: 100%; padding: 6px 10px; border-radius: 6px; border: 1px solid #2c3e6e;
+                           background: #1a2744; color: #e0e0e0; font-size: 13px; box-sizing: border-box;">
+                <div id="ai-search-results" style="position: absolute; top: 100%; left: 0; right: 0; z-index: 100;
+                    background: #1e2d50; border: 1px solid #2c3e6e; border-radius: 0 0 6px 6px;
+                    max-height: 200px; overflow-y: auto;"></div>
+            </div>
             <ul class="nav-list">
                 {''.join(ai_nav_items)}
             </ul>
@@ -737,6 +759,7 @@ class ReporterAgent(BaseAgent):
                     <button class="toggle-btn" data-target="ai-overview-content">折叠</button>
                 </div>
                 <div id="ai-overview-content" class="section-content">
+                    {round0_html}
                     {stats_html}
                 </div>
             </section>
@@ -826,7 +849,7 @@ class ReporterAgent(BaseAgent):
         return html
 
     def _generate_ai_domain_contents(self, ai_organized: dict) -> str:
-        """生成域详情卡片（复用 workflow-card 模式）"""
+        """生成域详情（每个域是 section，每个 item 是可折叠 workflow-card）"""
         domains = ai_organized.get("domains", [])
         if not domains:
             return ""
@@ -838,83 +861,93 @@ class ReporterAgent(BaseAgent):
             if not items:
                 continue
 
+            anchor = self._to_anchor(domain_name)
             item_cards = []
             for item in items:
                 item_name = item.get("name", "")
                 responsibility = item.get("responsibility", "")
                 boundary = item.get("boundary", "")
+                detail_md = item.get("detail_markdown", "")
+                call_relations = item.get("call_relations", "")
                 issues = item.get("issues", [])
                 evidence = item.get("evidence", [])
-                detail_md = item.get("detail_markdown", "")
 
-                card_html = f'<div class="ai-item-card">'
-                card_html += f'<h5>{self._escape_html(item_name)}</h5>'
-
-                if responsibility:
-                    card_html += f'<p><strong>职责:</strong> {self._escape_html(responsibility)}</p>'
-                if boundary:
-                    card_html += f'<p><strong>边界:</strong> {self._escape_html(boundary)}</p>'
-
+                # header 摘要：职责前80字 + 问题数 badge
+                resp_preview = self._escape_html(responsibility[:80] + ("..." if len(responsibility) > 80 else ""))
+                issue_badge = ""
                 if issues:
-                    card_html += '<div style="margin-top: 8px;">'
+                    critical = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "critical")
+                    major = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "major")
+                    minor = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "minor")
+                    if critical:
+                        issue_badge += f'<span class="ai-issue-badge critical" style="margin-left:6px">C:{critical}</span>'
+                    if major:
+                        issue_badge += f'<span class="ai-issue-badge major" style="margin-left:4px">M:{major}</span>'
+                    if minor:
+                        issue_badge += f'<span class="ai-issue-badge minor" style="margin-left:4px">m:{minor}</span>'
+
+                body_parts = []
+                if responsibility:
+                    body_parts.append(f'<p><strong>职责：</strong>{self._escape_html(responsibility)}</p>')
+                if boundary:
+                    body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
+                if detail_md:
+                    body_parts.append(f'<div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
+                if call_relations:
+                    body_parts.append(f'<div class="ai-call-relations"><strong>调用关系：</strong>{self._md_to_html(call_relations)}</div>')
+                if issues:
+                    issue_lines = []
                     for issue in issues:
                         if isinstance(issue, dict):
-                            sev = issue.get("severity", "unknown").lower()
+                            sev = issue.get("severity", "minor").lower()
                             desc = issue.get("description", "")
-                            card_html += f'<div style="margin: 4px 0;"><span class="ai-issue-badge {sev}">{sev}</span>{self._escape_html(desc)}</div>'
-                    card_html += '</div>'
-
+                            issue_lines.append(f'<div style="margin:4px 0"><span class="ai-issue-badge {sev}">{sev}</span> {self._escape_html(desc)}</div>')
+                    body_parts.append('<div class="ai-issues"><strong>问题点：</strong>' + "".join(issue_lines) + '</div>')
                 if evidence:
-                    card_html += '<ul class="ai-evidence-list">'
-                    for ev in evidence:
-                        if isinstance(ev, str):
-                            card_html += f'<li>{self._escape_html(ev)}</li>'
-                    card_html += '</ul>'
+                    ev_items = "".join(f'<li>{self._escape_html(ev)}</li>' for ev in evidence if isinstance(ev, str))
+                    body_parts.append(f'<ul class="ai-evidence-list"><strong>证据：</strong>{ev_items}</ul>')
 
-                if detail_md:
-                    card_html += f'<div class="ai-detail-content">{self._md_to_html(detail_md)}</div>'
-
-                card_html += '</div>'
-                item_cards.append(card_html)
-
-            items_html = "\n".join(item_cards)
-            anchor = self._to_anchor(domain_name)
-
-            sections.append(f'''
-            <div class="workflow-card" id="ai-domain-{anchor}">
-                <div class="workflow-card-header">
-                    <h4>{self._escape_html(domain_name)} ({len(items)} items)</h4>
-                    <div>
+                item_id = f"ai-item-{self._to_anchor(item_name)}"
+                item_cards.append(f'''
+                <div class="workflow-card" id="{item_id}">
+                    <div class="workflow-card-header">
+                        <h5 style="margin:0;font-size:14px">{self._escape_html(item_name)}</h5>
                         <div class="meta">
-                            <span class="meta-item toggle-hint">点击展开详情</span>
+                            <span class="meta-item" style="font-size:12px;color:#a0a0c0">{resp_preview}</span>
+                            {issue_badge}
+                            <span class="toggle-hint">点击展开详情</span>
                         </div>
                     </div>
+                    <div class="workflow-card-body collapsed">
+                        {"".join(body_parts)}
+                    </div>
+                </div>''')
+
+            sections.append(f'''
+            <section id="ai-domain-{anchor}" class="section" data-title="{self._escape_html(domain_name)}">
+                <div class="section-header">
+                    <h2>{self._escape_html(domain_name)} <span style="font-size:14px;color:#a0a0c0">({len(items)} items)</span></h2>
+                    <button class="toggle-btn" data-target="ai-domain-{anchor}-content">折叠</button>
                 </div>
-                <div class="workflow-card-body collapsed">
-                    {items_html}
+                <div id="ai-domain-{anchor}-content" class="section-content">
+                    {"".join(item_cards)}
                 </div>
-            </div>''')
+            </section>''')
 
         # 跨域关系
         cross_links = ai_organized.get("cross_domain_links", [])
         cross_html = ""
         if cross_links:
-            cross_html = '<div style="margin-top: 20px;"><h3>跨域关系</h3>'
+            cross_html = '<section id="ai-cross-domain" class="section"><div class="section-header"><h2>跨域关系</h2></div><div class="section-content">'
             for link in cross_links:
                 if isinstance(link, dict):
                     src = link.get("source", "")
                     tgt = link.get("target", "")
                     reason = link.get("reason", "")
                     cross_html += f'<div class="ai-cross-domain-link">{self._escape_html(src)} &rarr; {self._escape_html(tgt)}: {self._escape_html(reason)}</div>'
-            cross_html += '</div>'
+            cross_html += '</div></section>'
 
-        # 未映射 items
-        unmapped = ai_organized.get("unmapped_items", [])
-        unmapped_html = ""
-        if unmapped:
-            unmapped_html = f'<p style="color: var(--warning); margin-top: 10px;">未映射 items ({len(unmapped)}): {", ".join(unmapped[:5])}</p>'
-
-        return "\n".join(sections) + cross_html + unmapped_html
+        return "\n".join(sections) + cross_html
 
     def _generate_ai_summary_html(self, ai_summary: dict, ai_structural: dict) -> str:
         """生成评分、优势、不足、建议、观察"""
@@ -2435,6 +2468,51 @@ class ReporterAgent(BaseAgent):
             if (pane) pane.classList.add('active');
             const btn = document.querySelector('.tab-btn[data-tab="' + tabName + '"]');
             if (btn) btn.classList.add('active');
+        }}
+
+        // AI tab 导航跳转
+        document.querySelectorAll('.ai-nav-link').forEach(link => {{
+            link.addEventListener('click', function(e) {{
+                e.preventDefault();
+                document.querySelectorAll('.ai-nav-link').forEach(l => l.classList.remove('active'));
+                this.classList.add('active');
+                const sectionId = this.getAttribute('href').substring(1);
+                const target = document.getElementById(sectionId);
+                if (target) scrollToTarget(target);
+            }});
+        }});
+
+        // AI tab 搜索
+        const aiSearchInput = document.getElementById('ai-search-input');
+        if (aiSearchInput) {{
+            aiSearchInput.addEventListener('input', function() {{
+                const q = this.value.toLowerCase().trim();
+                const results = document.getElementById('ai-search-results');
+                if (!q) {{ results.innerHTML = ''; return; }}
+                const matches = [];
+                document.querySelectorAll('.workflow-card[id^="ai-item-"]').forEach(card => {{
+                    const text = card.textContent.toLowerCase();
+                    if (text.includes(q)) {{
+                        const name = card.querySelector('h5')?.textContent || card.id;
+                        matches.push(`<div class="ai-search-result" data-target="${{card.id}}" style="padding:6px 10px;cursor:pointer;border-bottom:1px solid #2c3e6e;color:#e0e0e0;font-size:13px">${{name}}</div>`);
+                    }}
+                }});
+                results.innerHTML = matches.slice(0, 10).join('') || '<div style="padding:6px 10px;color:#a0a0c0;font-size:13px">无匹配结果</div>';
+            }});
+            document.addEventListener('click', function(e) {{
+                const result = e.target.closest('.ai-search-result');
+                if (result) {{
+                    const targetId = result.getAttribute('data-target');
+                    const target = document.getElementById(targetId);
+                    if (target) {{
+                        const body = target.querySelector('.workflow-card-body');
+                        if (body) body.classList.remove('collapsed');
+                        scrollToTarget(target);
+                        document.getElementById('ai-search-results').innerHTML = '';
+                        aiSearchInput.value = '';
+                    }}
+                }}
+            }});
         }}
 '''
     
