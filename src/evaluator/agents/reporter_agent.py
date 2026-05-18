@@ -153,6 +153,7 @@ class ReporterAgent(BaseAgent):
             ai_summary=ai_summary,
             ai_data=ai_data,
             ai_structural=ai_structural,
+            ai_rounds_data=ai_rounds_data,
             has_ai=has_ai,
         )
         
@@ -487,6 +488,7 @@ class ReporterAgent(BaseAgent):
         ai_summary: dict | None = None,
         ai_data: dict | None = None,
         ai_structural: dict | None = None,
+        ai_rounds_data: dict | None = None,
         has_ai: bool = False,
     ) -> str:
         """生成交互式 HTML"""
