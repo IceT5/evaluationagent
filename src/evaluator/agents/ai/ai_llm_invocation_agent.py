@@ -185,6 +185,10 @@ class AILLMInvocationAgent(BaseAgent):
         ai_data = state.get("ai_data", {})
         project_path = state.get("project_path", ".")
 
+        # 用 ai_data 里的真实 description 覆盖 LLM 生成的值（避免截断或错误）
+        if domain_mapping_data:
+            domain_mapping_data = self._fix_domain_mapping_descriptions(domain_mapping_data, ai_data)
+
         batch_outputs = self._execute_batches(
             llm, batch_inputs, ai_data, project_path,
             quota_per_item, retry_hint,
@@ -670,3 +674,16 @@ class AILLMInvocationAgent(BaseAgent):
             preview = ordered[0].get("response", "")[:300].replace("\n", "\\n")
             print(f"  [AIInvoke] ⚠️ Round 2 JSON 提取失败，响应前缀: {preview!r}")
         return None
+
+    def _fix_domain_mapping_descriptions(self, domain_mapping: Dict, ai_data: Dict) -> Dict:
+        """用 ai_data 里的真实 description 覆盖 LLM 生成的值，避免截断或错误"""
+        item_desc_map = {
+            i["name"]: i.get("description", "")
+            for i in ai_data.get("items", [])
+        }
+        for domain in domain_mapping.get("domains", []):
+            for item in domain.get("items", []):
+                name = item.get("name", "")
+                if name in item_desc_map:
+                    item["description"] = item_desc_map[name]
+        return domain_mapping
