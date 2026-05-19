@@ -60,7 +60,7 @@ class AIStageOrganizationAgent(BaseAgent):
                 "id": domain.get("id", ""),
                 "name": domain.get("name", ""),
                 "items": domain_items,
-                "item_count": len(domain_items),
+                "item_count": len(domain.get("items", [])),  # 含 spec_docs 的原始数量
             })
 
         # Check for unmapped items

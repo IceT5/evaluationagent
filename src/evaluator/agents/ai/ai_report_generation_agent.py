@@ -234,6 +234,17 @@ class AIReportGenerationAgent(BaseAgent):
                         lines.append(f"- {ev}")
                     lines.append("")
 
+                # 若 item 无任何实质内容，降级展示 description 作为兜底
+                has_content = any([
+                    item.get("responsibility"), item.get("boundary"),
+                    item.get("detail_markdown"), item.get("call_relations"),
+                    issues, evidence,
+                ])
+                if not has_content and item.get("description"):
+                    lines.append(f"> *（批次分析内容暂缺，item 说明：{item['description']}）*\n")
+                elif not has_content:
+                    lines.append("> *（批次分析内容暂缺）*\n")
+
             sections.append("\n".join(lines))
             section_num += 1
         return sections, section_num
@@ -263,9 +274,6 @@ class AIReportGenerationAgent(BaseAgent):
                 if isinstance(value, dict):
                     score = value.get("score", "-")
                     rationale = value.get("rationale", "")
-                    # 截断到 100 字，保留核心结论
-                    if len(rationale) > 100:
-                        rationale = rationale[:97] + "..."
                     lines.append(f"| {dim_names.get(key, key)} | {score}/10 | {rationale} |")
             lines.append("")
 

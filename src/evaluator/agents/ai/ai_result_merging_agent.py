@@ -96,7 +96,14 @@ class AIResultMergingAgent(BaseAgent):
 
         # Extract per-item analyses
         items = ai_data.get("items", [])
-        item_names = {i["name"] for i in items}
+
+        # 构建 normalized→original 名称映射，兼容 spec_doc 的 .md 后缀
+        # (ai_data_extractor 使用 doc.name，含后缀；_split_into_items 规范化会去掉后缀)
+        def _norm_name(n):
+            return re.sub(r"\.(md|yaml|yml|json|toml)$", "", n, flags=re.IGNORECASE).strip()
+
+        item_name_map = {_norm_name(i["name"]): i["name"] for i in items}
+        item_names = set(item_name_map.keys())
 
         summary_cards = []
         detailed_analyses = {}
@@ -112,10 +119,11 @@ class AIResultMergingAgent(BaseAgent):
                 if item_name not in item_names:
                     skipped_mismatch.append(item_name)
                     continue
-                if item_name in detailed_analyses:
+                original_name = item_name_map[item_name]  # 恢复原始名称（含 .md 后缀）
+                if original_name in detailed_analyses:
                     continue  # Skip duplicates
 
-                detailed_analyses[item_name] = content
+                detailed_analyses[original_name] = content
                 matched += 1
 
                 # Extract summary card
@@ -129,7 +137,7 @@ class AIResultMergingAgent(BaseAgent):
                 spec_detail = "\n\n".join(spec_sections) if spec_sections else ""
 
                 card = {
-                    "name": item_name,
+                    "name": original_name,
                     "responsibility": _extract_section(content, "职责") or _extract_section(content, "职责与适用范围"),
                     "boundary": _extract_section(content, "边界"),
                     "detail_markdown": _extract_section(content, "详细分析") or spec_detail,
