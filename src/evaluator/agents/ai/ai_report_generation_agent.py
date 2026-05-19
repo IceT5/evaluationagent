@@ -123,27 +123,44 @@ class AIReportGenerationAgent(BaseAgent):
         }
 
     def _extract_overview(self, rounds_data: Dict) -> str:
-        """从 Round 0 提取概述，并规范化标题编号"""
+        """从 Round 0 提取概述，规范化为单个 ## 1. 下的 ### 1.x 结构
+
+        兼容两种 LLM 输出格式：
+        - 单 ## 格式（v58）：## 项目概述 + ### 1.x 子标题
+        - 多 ## 格式（v59）：## 1. 小节A + ## 2. 小节B + ...
+        """
         import re
         for round_item in rounds_data.get("rounds", []):
             if round_item.get("round_id") == "round_0":
                 response = round_item.get("response", "")
                 if response:
-                    # Clean: remove the prompt instruction prefix
                     if "## " in response:
                         idx = response.index("## ")
                         text = response[idx:].strip()
                     else:
                         text = response.strip()
 
-                    # 给顶级 ## 标题加编号 "1."（Round 0 只有一个 ## 标题）
-                    text = re.sub(r'^## (.+)$', r'## 1. \1', text, count=1, flags=re.MULTILINE)
-                    # 把内部 ### N. 或 ### N 改为 ### 1.N
-                    def renum_sub(m):
-                        n = m.group(1)
-                        title = m.group(2)
-                        return f'### 1.{n} {title}'
-                    text = re.sub(r'^### (\d+)\.?\s+(.+)$', renum_sub, text, flags=re.MULTILINE)
+                    h2_count = len(re.findall(r'^## ', text, re.MULTILINE))
+
+                    if h2_count <= 1:
+                        # 单个 ## 标题（v58 格式）：去掉已有数字前缀再加 "1."
+                        text = re.sub(r'^## \d+\.\s*(.+)$', r'## 1. \1', text, count=1, flags=re.MULTILINE)
+                        text = re.sub(r'^## (?!\d)(.+)$', r'## 1. \1', text, count=1, flags=re.MULTILINE)
+                        # 规范化 ### 子标题编号为 ### 1.N
+                        def renum_sub(m):
+                            n = m.group(1)
+                            title = m.group(2)
+                            return f'### 1.{n} {title}'
+                        text = re.sub(r'^### (\d+)\.?\s+(.+)$', renum_sub, text, flags=re.MULTILINE)
+                    else:
+                        # 多个 ## 标题（v59 格式）：降级为 ### 并包裹在 ## 1. 下，重新编号
+                        sub_num = [0]
+                        def demote_h2(m):
+                            sub_num[0] += 1
+                            raw = re.sub(r'^\d+\.\s*', '', m.group(1)).strip()
+                            return f'### 1.{sub_num[0]} {raw}'
+                        text = re.sub(r'^## (.+)$', demote_h2, text, flags=re.MULTILINE)
+                        text = '## 1. 项目 AI 工程化概述\n\n' + text
 
                     return text
         return ""

@@ -12,7 +12,7 @@ from evaluator.agents.base_agent import BaseAgent, AgentMeta
 SUMMARY_SYSTEM_PROMPT = """你是一个 AI 工程化架构评估专家。你的任务是对项目的 AI 工程化质量进行全面评分和分析。
 
 评分和分析要求：
-- 评分 rationale 必须引用工具查询到的具体事实，不得凭空编造
+- 评分 rationale 必须引用工具查询到的具体事实，不得凭空编造；**每条 rationale 控制在 2 句话以内，约 80 字以内**
 - strengths/weaknesses 中的 evidence 必须指向实际存在的 item 名称或关系
 - recommendations 必须针对实际发现的问题，不要提出泛泛建议
 - strengths 至少 5 条，weaknesses 至少 5 条，recommendations 至少 5 条（high/medium/low 各至少 1 条）
@@ -48,11 +48,11 @@ SUMMARY_PROMPT_TEMPLATE = """# AI 工程化分析 - Final Summary
 ```json
 {{
   "scores": {{
-    "architecture_design": {{"score": 8, "rationale": "...（引用具体 item 名称和事实）"}},
-    "modularity": {{"score": 7, "rationale": "..."}},
-    "documentation": {{"score": 6, "rationale": "..."}},
-    "reusability": {{"score": 7, "rationale": "..."}},
-    "maintainability": {{"score": 6, "rationale": "..."}}
+    "architecture_design": {{"score": 8, "rationale": "...（引用具体 item 名称，2句话以内）"}},
+    "modularity": {{"score": 7, "rationale": "...（2句话以内）"}},
+    "documentation": {{"score": 6, "rationale": "...（2句话以内）"}},
+    "reusability": {{"score": 7, "rationale": "...（2句话以内）"}},
+    "maintainability": {{"score": 6, "rationale": "...（2句话以内）"}}
   }},
   "strengths": [
     {{"title": "...", "description": "...", "evidence": "item名称或文件路径"}}

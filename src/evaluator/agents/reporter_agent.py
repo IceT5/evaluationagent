@@ -1154,9 +1154,9 @@ class ReporterAgent(BaseAgent):
                 if boundary:
                     body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
                 if detail_md:
-                    body_parts.append(f'<p><strong>详细分析：</strong></p><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
+                    body_parts.append(f'<div class="ai-detail-content"><p><strong>详细分析：</strong></p>{self._md_to_html(detail_md)}</div>')
                 if call_relations:
-                    body_parts.append(f'<div class="ai-call-relations"><strong>调用关系：</strong>{self._md_to_html(call_relations)}</div>')
+                    body_parts.append(f'<div class="ai-call-relations"><p><strong>调用关系：</strong></p>{self._md_to_html(call_relations)}</div>')
                 if issues:
                     issue_lines = []
                     for issue in issues:
@@ -1982,13 +1982,10 @@ class ReporterAgent(BaseAgent):
         .ai-modal-badge.skill { background: #27ae60; color: #fff; }
         .ai-modal-badge.spec  { background: #8e44ad; color: #fff; }
         .ai-detail-content strong {
-            display: block;
+            display: inline;
             color: #c0d0f0;
             font-size: 13px;
             font-weight: 600;
-            margin: 14px 0 4px;
-            padding-left: 8px;
-            border-left: 3px solid var(--primary);
         }
         .ai-detail-content p { margin: 4px 0 8px; }
         .ai-detail-content ol, .ai-detail-content ul { margin: 4px 0 8px; padding-left: 20px; }
