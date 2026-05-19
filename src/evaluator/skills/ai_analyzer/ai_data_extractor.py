@@ -441,7 +441,7 @@ def _add_spec_doc(root: Path, doc: Path, items: List[Dict]) -> None:
     paragraphs = [p.strip() for p in content.split("\n\n") if p.strip() and not p.strip().startswith("#")]
     constraint_summary = "\n".join(paragraphs[:3]) if paragraphs else ""
     items.append({
-        "name": doc.stem,
+        "name": doc.name,
         "type": "spec_doc",
         "path": str(doc.relative_to(root).as_posix()),
         "description": f"规范文档: {doc.name}",

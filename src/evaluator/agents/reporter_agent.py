@@ -524,7 +524,7 @@ class ReporterAgent(BaseAgent):
         workflow_jobs = self._extract_workflow_jobs(ci_data_path)
         
         css = self._generate_css()
-        js = self._generate_js(architecture_data, workflow_details, statistics, workflow_jobs, ai_summary=ai_summary)
+        js = self._generate_js(architecture_data, workflow_details, statistics, workflow_jobs, ai_summary=ai_summary, ai_organized=ai_organized, ai_structural=ai_structural)
 
         # 页签头部（仅 has_ai 时显示）
         tab_header = ''
@@ -950,54 +950,150 @@ class ReporterAgent(BaseAgent):
     def _generate_ai_stats_html(
         self, ai_organized: dict, ai_summary: dict, ai_data: dict, ai_structural: dict
     ) -> str:
-        """生成 AI 统计卡片 + 评分雷达图"""
+        """生成 AI 统计卡片（可点击弹窗）+ 雷达图 + 域柱状图"""
         items = ai_data.get("items", [])
         domains = ai_organized.get("domains", [])
         relationships = ai_data.get("relationships", {})
         all_pairs = relationships.get("all_pairs", [])
 
         item_count = len(items)
-        domain_count = len(domains)
         rel_count = len(all_pairs)
+        isolated = ai_structural.get("isolated_items", [])
+        cycles = ai_structural.get("cycles", [])
 
         scores = ai_summary.get("scores", {})
         score_values = [v.get("score", 0) if isinstance(v, dict) else v for v in scores.values()]
         avg_score = f"{sum(score_values) / len(score_values):.1f}" if score_values else "-"
 
-        html = f'''
-        <div class="stats-grid">
-            <div class="stat-card">
+        # 弹窗内容 - item 类型分布
+        type_counts: dict = {}
+        for it in items:
+            t = it.get("type", "unknown")
+            type_counts[t] = type_counts.get(t, 0) + 1
+        item_rows = "".join(
+            f'<tr><td>{t}</td><td>{c}</td><td>{c/item_count*100:.1f}%</td></tr>'
+            for t, c in sorted(type_counts.items(), key=lambda x: -x[1])
+        ) if item_count else ""
+
+        # 弹窗内容 - 调用关系类型分布
+        rel_type_counts = {
+            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
+            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
+            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
+            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
+        }
+        rel_rows = "".join(
+            f'<tr><td>{t}</td><td>{c}</td></tr>'
+            for t, c in rel_type_counts.items() if c > 0
+        )
+
+        # 弹窗内容 - 孤立 items
+        item_type_map = {it["name"]: it.get("type", "") for it in items}
+        type_badge_class = {
+            "claude_agent": "agent", "codex_agent": "agent",
+            "claude_skill": "skill",
+            "spec_doc": "spec",
+        }
+        isolated_rows = "".join(
+            f'<tr><td>{self._escape_html(n)}</td>'
+            f'<td><span class="ai-modal-badge {type_badge_class.get(item_type_map.get(n,""), "skill")}">'
+            f'{self._escape_html(item_type_map.get(n,""))}</span></td></tr>'
+            for n in isolated
+        )
+
+        # 弹窗内容 - 循环依赖
+        cycle_items = "".join(
+            f'<li>{" → ".join(self._escape_html(n) for n in c)}</li>'
+            for c in cycles
+        )
+
+        return f'''
+        <div class="stats-grid" style="margin-bottom:20px">
+            <div class="stat-card" onclick="showAiModal('items')" style="cursor:pointer">
                 <div class="stat-value">{item_count}</div>
                 <div class="stat-label">AI Item 总数</div>
+                <div class="stat-hint">点击查看类型分布 →</div>
             </div>
-            <div class="stat-card green">
-                <div class="stat-value">{domain_count}</div>
-                <div class="stat-label">功能域数量</div>
-            </div>
-            <div class="stat-card orange">
+            <div class="stat-card green" onclick="showAiModal('relations')" style="cursor:pointer">
                 <div class="stat-value">{rel_count}</div>
                 <div class="stat-label">调用关系</div>
+                <div class="stat-hint">点击查看类型分布 →</div>
             </div>
-            <div class="stat-card purple">
-                <div class="stat-value">{avg_score}</div>
-                <div class="stat-label">平均评分</div>
+            <div class="stat-card orange" onclick="showAiModal('isolated')" style="cursor:pointer">
+                <div class="stat-value">{len(isolated)}</div>
+                <div class="stat-label">孤立 Items</div>
+                <div class="stat-hint">点击查看完整列表 →</div>
+            </div>
+            <div class="stat-card purple" onclick="showAiModal('cycles')" style="cursor:pointer">
+                <div class="stat-value">{len(cycles)}</div>
+                <div class="stat-label">循环依赖</div>
+                <div class="stat-hint">点击查看完整列表 →</div>
             </div>
         </div>
-        '''
 
-        if scores:
-            html += '''
-            <div class="charts-grid">
-                <div class="chart-container">
-                    <h4>评分雷达图</h4>
-                    <div class="chart-wrapper">
-                        <canvas id="chart-ai-scores"></canvas>
+        <div class="ai-charts-row">
+            <div class="ai-chart-box">
+                <h4>综合评分雷达图</h4>
+                <div class="ai-radar-wrapper">
+                    <canvas id="chart-ai-scores"></canvas>
+                    <div class="ai-overall-score">
+                        <div class="ai-score-num">{avg_score}</div>
+                        <div class="ai-score-label">综合评分</div>
                     </div>
                 </div>
             </div>
-            '''
+            <div class="ai-chart-box">
+                <h4>按域划分 Item 数量</h4>
+                <div class="ai-domain-chart-wrapper">
+                    <canvas id="chart-ai-domains"></canvas>
+                </div>
+            </div>
+        </div>
 
-        return html
+        <!-- AI 弹窗 -->
+        <div id="ai-modal" class="ai-modal-overlay" onclick="closeAiModal(event)">
+            <div class="ai-modal-box" onclick="event.stopPropagation()">
+                <div class="ai-modal-header">
+                    <h3 id="ai-modal-title"></h3>
+                    <button class="ai-modal-close" onclick="closeAiModal()">&times;</button>
+                </div>
+                <div class="ai-modal-body" id="ai-modal-body"></div>
+            </div>
+        </div>
+
+        <script>
+        (function() {{
+            var aiModalData = {{
+                items: {{
+                    title: 'Item 类型分布',
+                    html: '<table><tr><th>类型</th><th>数量</th><th>占比</th></tr>{item_rows}</table>'
+                }},
+                relations: {{
+                    title: '调用关系类型分布',
+                    html: '<table><tr><th>类型</th><th>数量</th></tr>{rel_rows}</table>'
+                }},
+                isolated: {{
+                    title: '孤立 Items（{len(isolated)} 个）',
+                    html: '<table><tr><th>Item</th><th>类型</th></tr>{isolated_rows}</table>'
+                }},
+                cycles: {{
+                    title: '循环依赖（{len(cycles)} 个）',
+                    html: '<ul>{cycle_items}</ul>'
+                }}
+            }};
+            window.showAiModal = function(type) {{
+                var d = aiModalData[type];
+                document.getElementById('ai-modal-title').textContent = d.title;
+                document.getElementById('ai-modal-body').innerHTML = d.html;
+                document.getElementById('ai-modal').classList.add('active');
+            }};
+            window.closeAiModal = function(e) {{
+                if (!e || e.target.id === 'ai-modal')
+                    document.getElementById('ai-modal').classList.remove('active');
+            }};
+        }})();
+        </script>
+        '''
 
     def _generate_ai_domain_contents(self, ai_organized: dict) -> str:
         """生成域详情（每个域是 section，每个 item 是可折叠 workflow-card）"""
@@ -1742,6 +1838,108 @@ class ReporterAgent(BaseAgent):
 
         /* AI 详细分析样式 */
         .ai-detail-content { font-size: 14px; line-height: 1.7; margin-top: 4px; }
+
+        /* AI 图表区域 */
+        .ai-charts-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 20px;
+        }
+        .ai-chart-box {
+            background: #f8fafc;
+            border-radius: 8px;
+            padding: 14px 16px;
+            border: 1px solid #d0dce8;
+        }
+        .ai-chart-box h4 {
+            color: #2980b9;
+            font-size: 13px;
+            margin-bottom: 10px;
+        }
+        .ai-radar-wrapper {
+            position: relative;
+            height: 240px;
+        }
+        .ai-domain-chart-wrapper {
+            height: 240px;
+        }
+        .ai-overall-score {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            pointer-events: none;
+        }
+        .ai-score-num {
+            font-size: 22px;
+            font-weight: 700;
+            color: #1a2744;
+            line-height: 1;
+        }
+        .ai-score-label {
+            font-size: 10px;
+            color: #7f8c8d;
+            margin-top: 2px;
+        }
+        .stat-hint { font-size: 11px; color: rgba(255,255,255,0.65); margin-top: 6px; }
+
+        /* AI 弹窗 */
+        .ai-modal-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.5);
+            z-index: 2000;
+            align-items: center;
+            justify-content: center;
+        }
+        .ai-modal-overlay.active { display: flex; }
+        .ai-modal-box {
+            background: #fff;
+            border-radius: 12px;
+            padding: 22px;
+            width: 500px;
+            max-height: 65vh;
+            display: flex;
+            flex-direction: column;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.2);
+        }
+        .ai-modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 14px;
+            flex-shrink: 0;
+        }
+        .ai-modal-header h3 { color: #1a2744; font-size: 15px; }
+        .ai-modal-close {
+            background: none; border: none;
+            color: #7f8c8d; font-size: 22px; cursor: pointer; line-height: 1;
+        }
+        .ai-modal-close:hover { color: #2c3e50; }
+        .ai-modal-body { overflow-y: auto; flex: 1; }
+        .ai-modal-body table { width: 100%; border-collapse: collapse; }
+        .ai-modal-body th, .ai-modal-body td {
+            padding: 7px 12px; text-align: left;
+            border-bottom: 1px solid #eef3f8; font-size: 13px;
+        }
+        .ai-modal-body th { color: #2980b9; font-weight: 600; background: #f8fafc; }
+        .ai-modal-body td { color: #3a4a5c; }
+        .ai-modal-body ul { padding-left: 16px; }
+        .ai-modal-body li {
+            padding: 6px 0; border-bottom: 1px solid #eef3f8;
+            font-size: 13px; color: #3a4a5c;
+        }
+        .ai-modal-body li:last-child { border-bottom: none; }
+        .ai-modal-badge {
+            display: inline-block; padding: 2px 7px;
+            border-radius: 10px; font-size: 11px; font-weight: 600;
+        }
+        .ai-modal-badge.agent { background: #2980b9; color: #fff; }
+        .ai-modal-badge.skill { background: #27ae60; color: #fff; }
+        .ai-modal-badge.spec  { background: #8e44ad; color: #fff; }
         .ai-detail-content strong {
             display: block;
             color: #c0d0f0;
@@ -1932,16 +2130,22 @@ class ReporterAgent(BaseAgent):
         }
 '''
     
-    def _generate_js(self, architecture_data: dict, workflow_details: dict, statistics: dict, workflow_jobs: dict, ai_summary: dict | None = None) -> str:
+    def _generate_js(self, architecture_data: dict, workflow_details: dict, statistics: dict, workflow_jobs: dict, ai_summary: dict | None = None, ai_organized: dict | None = None, ai_structural: dict | None = None) -> str:
         """生成 JavaScript 脚本"""
         ai_scores = (ai_summary or {}).get("scores", {})
+        # 域柱状图数据
+        domains = (ai_organized or {}).get("domains", [])
+        domain_labels = [d.get("name", "") for d in domains]
+        domain_counts = [len(d.get("items", [])) for d in domains]
         return f'''
         const architectureData = {json.dumps(architecture_data, ensure_ascii=False)};
         const workflowDetails = {json.dumps(workflow_details, ensure_ascii=False)};
         const statistics = {json.dumps(statistics, ensure_ascii=False)};
         const workflowJobs = {json.dumps(workflow_jobs, ensure_ascii=False)};
         const aiScores = {json.dumps(ai_scores, ensure_ascii=False)};
-        
+        const aiDomainLabels = {json.dumps(domain_labels, ensure_ascii=False)};
+        const aiDomainCounts = {json.dumps(domain_counts, ensure_ascii=False)};
+
         let activeNodeId = null;
         let pendingJumpLabel = null;
         
@@ -2587,7 +2791,7 @@ class ReporterAgent(BaseAgent):
                 }});
             }}
 
-            // AI 评分雷达图
+            // AI 评分雷达图（浅色主题）
             const radarCtx = document.getElementById('chart-ai-scores');
             if (radarCtx && aiScores && Object.keys(aiScores).length > 0) {{
                 const dimNames = {{
@@ -2604,11 +2808,12 @@ class ReporterAgent(BaseAgent):
                     data: {{
                         labels: labels,
                         datasets: [{{
-                            label: '评分',
                             data: data,
-                            backgroundColor: 'rgba(155, 89, 182, 0.2)',
-                            borderColor: '#9b59b6',
-                            pointBackgroundColor: '#9b59b6',
+                            backgroundColor: 'rgba(52, 152, 219, 0.15)',
+                            borderColor: '#3498db',
+                            borderWidth: 2,
+                            pointBackgroundColor: '#3498db',
+                            pointRadius: 4,
                         }}]
                     }},
                     options: {{
@@ -2616,13 +2821,44 @@ class ReporterAgent(BaseAgent):
                         maintainAspectRatio: false,
                         scales: {{
                             r: {{
-                                min: 0,
-                                max: 10,
-                                ticks: {{ stepSize: 2 }}
+                                min: 0, max: 10,
+                                ticks: {{ stepSize: 2, color: '#7f8c8d', font: {{ size: 10 }}, backdropColor: 'transparent' }},
+                                grid: {{ color: '#d0dce8' }},
+                                angleLines: {{ color: '#d0dce8' }},
+                                pointLabels: {{ color: '#3a4a5c', font: {{ size: 11 }} }}
                             }}
                         }},
+                        plugins: {{ legend: {{ display: false }} }}
+                    }}
+                }});
+            }}
+
+            // AI 域柱状图
+            const domainCtx = document.getElementById('chart-ai-domains');
+            if (domainCtx && aiDomainLabels.length > 0) {{
+                const barColors = ['rgba(52,152,219,0.8)','rgba(46,204,113,0.8)','rgba(155,89,182,0.8)',
+                    'rgba(243,156,18,0.8)','rgba(231,76,60,0.8)','rgba(26,188,156,0.8)',
+                    'rgba(52,73,94,0.8)','rgba(241,196,15,0.8)'];
+                new Chart(domainCtx, {{
+                    type: 'bar',
+                    data: {{
+                        labels: aiDomainLabels,
+                        datasets: [{{
+                            data: aiDomainCounts,
+                            backgroundColor: aiDomainLabels.map((_, i) => barColors[i % barColors.length]),
+                            borderRadius: 5,
+                        }}]
+                    }},
+                    options: {{
+                        responsive: true,
+                        maintainAspectRatio: false,
                         plugins: {{
-                            legend: {{ display: false }}
+                            legend: {{ display: false }},
+                            tooltip: {{ callbacks: {{ label: ctx => ` ${{ctx.raw}} items` }} }}
+                        }},
+                        scales: {{
+                            x: {{ ticks: {{ color: '#5a6a7a', font: {{ size: 10 }} }}, grid: {{ display: false }} }},
+                            y: {{ ticks: {{ color: '#7f8c8d', stepSize: 2 }}, grid: {{ color: '#e8eef4' }}, beginAtZero: true }}
                         }}
                     }}
                 }});
