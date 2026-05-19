@@ -728,16 +728,16 @@ class ReporterAgent(BaseAgent):
         ai_nav_items.append('<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">规范文档</a></li>')
         ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
 
-        # 提取 Round 0 文本作为概览内容
+        # 提取 Round 0 文本作为概览内容，过滤掉已被 4 色卡取代的小节
         round0_html = ""
         for r in rounds_data.get("rounds", []):
             if r.get("round_id") == "round_0":
                 text = r.get("response", "")
                 if text:
+                    text = self._filter_round0_sections(text, {"1.2", "1.4", "1.6", "1.7"})
                     round0_html = self._md_to_html(text)
                 break
 
-        rel_supplement_html = self._generate_ai_rel_supplement(ai_structural, ai_data)
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
         domain_html = self._generate_ai_domain_contents(ai_organized)
         spec_html = self._generate_ai_spec_section(assembled_data, ai_data)
@@ -769,7 +769,6 @@ class ReporterAgent(BaseAgent):
                 </div>
                 <div id="ai-overview-content" class="section-content">
                     {round0_html}
-                    {rel_supplement_html}
                     {stats_html}
                 </div>
             </section>
@@ -787,6 +786,22 @@ class ReporterAgent(BaseAgent):
         </main>
     </div>
 </div><!-- /tab-ai -->'''
+
+    def _filter_round0_sections(self, text: str, skip_nums: set) -> str:
+        """从 Round 0 markdown 中删除指定编号的 ### 小节（已被 4 色卡取代）"""
+        import re
+        lines = text.split("\n")
+        result = []
+        skipping = False
+        for line in lines:
+            m = re.match(r"^###\s+1\.(\d+)", line)
+            if m:
+                skipping = m.group(1) in skip_nums
+            elif re.match(r"^##", line):
+                skipping = False
+            if not skipping:
+                result.append(line)
+        return "\n".join(result)
 
     def _generate_ai_rel_supplement(self, ai_structural: dict, ai_data: dict) -> str:
         """生成调用关系类型分布 + 循环依赖（追加到概览）"""
@@ -1203,6 +1218,40 @@ class ReporterAgent(BaseAgent):
 
         parts = []
 
+        # 评分表格（顶部）
+        scores = ai_summary.get("scores", {})
+        dim_names = {
+            "architecture_design": "架构设计",
+            "modularity": "模块化",
+            "documentation": "文档覆盖度",
+            "reusability": "复用性",
+            "maintainability": "可维护性",
+        }
+        if scores:
+            rows = []
+            for key, value in scores.items():
+                if isinstance(value, dict):
+                    score = value.get("score", "-")
+                    rationale = value.get("rationale", "")
+                    try:
+                        s = int(score)
+                        color = "#2ecc71" if s >= 8 else ("#f39c12" if s >= 6 else "#e74c3c")
+                    except (ValueError, TypeError):
+                        color = "#95a5a6"
+                    badge = (f'<span style="display:inline-block;width:28px;height:28px;border-radius:50%;'
+                             f'background:{color};color:#fff;text-align:center;line-height:28px;'
+                             f'font-weight:700;font-size:13px">{score}</span>')
+                    rows.append(
+                        f"<tr><td>{self._escape_html(dim_names.get(key, key))}</td>"
+                        f"<td style='text-align:center'>{badge}</td>"
+                        f"<td>{self._escape_html(rationale)}</td></tr>"
+                    )
+            if rows:
+                table = ('<h3>评分</h3>'
+                         '<table><tr><th>维度</th><th>分值</th><th>说明</th></tr>'
+                         + "".join(rows) + "</table>")
+                parts.append(table)
+
         # 优势
         strengths = ai_summary.get("strengths", [])
         if strengths:
@@ -1247,22 +1296,14 @@ class ReporterAgent(BaseAgent):
             lines.append("</table>")
             parts.append("\n".join(lines))
 
-        # 观察
+        # 补充观察（只保留 LLM 生成的 notable_observations，孤立 items/循环依赖已在卡片展示）
         observations = ai_summary.get("notable_observations", [])
-        isolated = ai_structural.get("isolated_items", [])
-        cycles = ai_structural.get("cycles", [])
-
         obs_items = []
         for obs in observations:
             if isinstance(obs, dict):
                 obs_type = obs.get("type", "")
                 obs_note = obs.get("note", "")
                 obs_items.append(f"<li><strong>{self._escape_html(obs_type)}</strong>: {self._escape_html(obs_note)}</li>")
-        if isolated:
-            obs_items.append(f"<li><strong>孤立 items</strong>: {', '.join(isolated[:5])}</li>")
-        if cycles:
-            for cycle in cycles[:3]:
-                obs_items.append(f"<li><strong>循环依赖</strong>: {' &rarr; '.join(cycle)}</li>")
 
         if obs_items:
             parts.append("<h3>补充观察</h3><ul>" + "\n".join(obs_items) + "</ul>")
