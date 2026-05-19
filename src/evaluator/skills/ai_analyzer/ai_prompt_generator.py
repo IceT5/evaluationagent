@@ -151,8 +151,8 @@ def _generate_round_0(items: List[Dict], relationships: Dict, project_name: str)
 1. 项目 AI 工具化整体特点（使用了哪些 AI 框架/平台）
 2. Agent/Skill/Config 数量与分布
 3. 规范文档覆盖情况
-4. 调用关系密度（是否存在孤立 item）
-5. 关键约束与初步风险点
+4. 调用关系密度（是否存在孤立 item，列出孤立 item 清单）
+5. 关键约束（来自规范文档的强制性要求）
 
 约束：
 - 仅使用上方提供的数据，不要编造未列出的 item 或关系

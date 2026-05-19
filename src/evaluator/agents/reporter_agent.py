@@ -726,7 +726,6 @@ class ReporterAgent(BaseAgent):
                     f'<li><a href="#ai-domain-{anchor}" class="ai-nav-link" data-section="ai-domain-{anchor}">{self._escape_html(domain_name)}</a></li>'
                 )
         ai_nav_items.append('<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">规范文档</a></li>')
-        ai_nav_items.append('<li><a href="#ai-structural" class="ai-nav-link" data-section="ai-structural">结构特征</a></li>')
         ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
 
         # 提取 Round 0 文本作为概览内容
@@ -738,10 +737,10 @@ class ReporterAgent(BaseAgent):
                     round0_html = self._md_to_html(text)
                 break
 
+        rel_supplement_html = self._generate_ai_rel_supplement(ai_structural, ai_data)
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
         domain_html = self._generate_ai_domain_contents(ai_organized)
         spec_html = self._generate_ai_spec_section(assembled_data, ai_data)
-        structural_html = self._generate_ai_structural_section(ai_structural, ai_data)
         summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
 
         return f'''
@@ -770,12 +769,12 @@ class ReporterAgent(BaseAgent):
                 </div>
                 <div id="ai-overview-content" class="section-content">
                     {round0_html}
+                    {rel_supplement_html}
                     {stats_html}
                 </div>
             </section>
             {domain_html}
             {spec_html}
-            {structural_html}
             <section id="ai-scores" class="section" data-title="评分与建议">
                 <div class="section-header">
                     <h2>评分与建议</h2>
@@ -788,6 +787,39 @@ class ReporterAgent(BaseAgent):
         </main>
     </div>
 </div><!-- /tab-ai -->'''
+
+    def _generate_ai_rel_supplement(self, ai_structural: dict, ai_data: dict) -> str:
+        """生成调用关系类型分布 + 循环依赖（追加到概览）"""
+        if not ai_structural:
+            return ""
+
+        relationships = ai_data.get("relationships", {})
+        rel_type_counts = {
+            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
+            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
+            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
+            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
+        }
+        cycles = ai_structural.get("cycles", [])
+
+        rel_rows = "".join(
+            f"<tr><td>{t}</td><td>{c}</td></tr>" for t, c in rel_type_counts.items() if c > 0
+        )
+        rel_table = f'''
+        <h3 style="margin-top:20px">调用关系类型分布</h3>
+        <table style="width:auto;margin-bottom:16px">
+            <tr><th>类型</th><th>数量</th></tr>
+            {rel_rows}
+        </table>'''
+
+        cycles_html = '<h3 style="margin-top:20px">循环依赖</h3>'
+        if cycles:
+            cycle_items = "".join(f"<li>{' → '.join(self._escape_html(n) for n in c)}</li>" for c in cycles)
+            cycles_html += f'<p>检测到 <strong>{len(cycles)}</strong> 个循环依赖：</p><ul>{cycle_items}</ul>'
+        else:
+            cycles_html += '<p style="color:#2ecc71">未检测到循环依赖。</p>'
+
+        return rel_table + cycles_html
 
     def _generate_ai_spec_section(self, assembled_data: dict, ai_data: dict) -> str:
         """生成规范文档概要分析 section"""

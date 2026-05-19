@@ -47,6 +47,13 @@ class AIReportGenerationAgent(BaseAgent):
         # 计算 Round 0 已用的顶级编号数，后续章节从此续编
         next_num = self._count_top_level_sections(overview) + 1
 
+        # 在 overview 之后追加调用关系类型分布 + 循环依赖（程序化补充）
+        rel_supplement = self._build_relationship_supplement(
+            state.get("ai_structural_features"), state.get("ai_data") or {}
+        )
+        if rel_supplement:
+            sections.append(rel_supplement)
+
         # Domain division (from organized data)
         domain_section = self._build_domain_section(organized, next_num)
         if domain_section:
@@ -61,12 +68,6 @@ class AIReportGenerationAgent(BaseAgent):
         spec_section = self._build_spec_section(assembled, ai_data, next_num)
         if spec_section:
             sections.append(spec_section)
-            next_num += 1
-
-        # Structural features (孤立 items、循环依赖、统计表)
-        structural_section = self._build_structural_section(state.get("ai_structural_features"), ai_data, next_num)
-        if structural_section:
-            sections.append(structural_section)
             next_num += 1
 
         # Scores and recommendations (from summary)
@@ -366,6 +367,39 @@ class AIReportGenerationAgent(BaseAgent):
         else:
             lines.append("### 循环依赖\n")
             lines.append("未检测到循环依赖。\n")
+
+        return "\n".join(lines)
+
+    def _build_relationship_supplement(self, structural: Dict, ai_data: Dict) -> str:
+        """构建调用关系类型分布 + 循环依赖（作为 Round 0 的程序化补充）"""
+        if not structural:
+            return ""
+
+        relationships = ai_data.get("relationships", {})
+        rel_type_counts = {
+            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
+            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
+            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
+            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
+        }
+        cycles = structural.get("cycles", [])
+
+        lines = ["### 调用关系类型分布\n"]
+        lines.append("| 类型 | 数量 |")
+        lines.append("|------|------|")
+        for rel_type, count in rel_type_counts.items():
+            if count > 0:
+                lines.append(f"| {rel_type} | {count} |")
+        lines.append("")
+
+        lines.append("### 循环依赖\n")
+        if cycles:
+            lines.append(f"检测到 **{len(cycles)}** 个循环依赖：\n")
+            for cycle in cycles:
+                lines.append(f"- {' → '.join(cycle)}")
+        else:
+            lines.append("未检测到循环依赖。")
+        lines.append("")
 
         return "\n".join(lines)
 
