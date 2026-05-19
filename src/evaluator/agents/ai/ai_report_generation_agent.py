@@ -123,7 +123,8 @@ class AIReportGenerationAgent(BaseAgent):
         }
 
     def _extract_overview(self, rounds_data: Dict) -> str:
-        """从 Round 0 提取概述"""
+        """从 Round 0 提取概述，并规范化标题编号"""
+        import re
         for round_item in rounds_data.get("rounds", []):
             if round_item.get("round_id") == "round_0":
                 response = round_item.get("response", "")
@@ -131,8 +132,20 @@ class AIReportGenerationAgent(BaseAgent):
                     # Clean: remove the prompt instruction prefix
                     if "## " in response:
                         idx = response.index("## ")
-                        return response[idx:].strip()
-                    return response.strip()
+                        text = response[idx:].strip()
+                    else:
+                        text = response.strip()
+
+                    # 给顶级 ## 标题加编号 "1."（Round 0 只有一个 ## 标题）
+                    text = re.sub(r'^## (.+)$', r'## 1. \1', text, count=1, flags=re.MULTILINE)
+                    # 把内部 ### N. 或 ### N 改为 ### 1.N
+                    def renum_sub(m):
+                        n = m.group(1)
+                        title = m.group(2)
+                        return f'### 1.{n} {title}'
+                    text = re.sub(r'^### (\d+)\.?\s+(.+)$', renum_sub, text, flags=re.MULTILINE)
+
+                    return text
         return ""
 
     def _count_top_level_sections(self, text: str) -> int:
@@ -250,6 +263,9 @@ class AIReportGenerationAgent(BaseAgent):
                 if isinstance(value, dict):
                     score = value.get("score", "-")
                     rationale = value.get("rationale", "")
+                    # 截断到 100 字，保留核心结论
+                    if len(rationale) > 100:
+                        rationale = rationale[:97] + "..."
                     lines.append(f"| {dim_names.get(key, key)} | {score}/10 | {rationale} |")
             lines.append("")
 
@@ -384,7 +400,8 @@ class AIReportGenerationAgent(BaseAgent):
         }
         cycles = structural.get("cycles", [])
 
-        lines = ["### 调用关系类型分布\n"]
+        # Round 0 有 5 个子章节（1.1~1.5），这两个追加为 1.6、1.7
+        lines = ["### 1.6 调用关系类型分布\n"]
         lines.append("| 类型 | 数量 |")
         lines.append("|------|------|")
         for rel_type, count in rel_type_counts.items():
@@ -392,7 +409,7 @@ class AIReportGenerationAgent(BaseAgent):
                 lines.append(f"| {rel_type} | {count} |")
         lines.append("")
 
-        lines.append("### 循环依赖\n")
+        lines.append("### 1.7 循环依赖\n")
         if cycles:
             lines.append(f"检测到 **{len(cycles)}** 个循环依赖：\n")
             for cycle in cycles:
