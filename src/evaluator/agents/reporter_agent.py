@@ -796,14 +796,13 @@ class ReporterAgent(BaseAgent):
     }
 
     def _filter_round0_sections(self, text: str) -> str:
-        """从 Round 0 markdown 中删除标题文字匹配的小节（已被 4 色卡取代）"""
+        """从 Round 0 markdown 中删除标题文字匹配的小节（已被 4 色卡取代），并重排剩余子章节编号"""
         import re
         lines = text.split("\n")
         result = []
         skipping = False
         for line in lines:
             if re.match(r"^#{2,4}\s+", line):
-                # 提取标题文字（去掉 ## / ### 前缀和编号）
                 title_text = re.sub(r"^#{2,4}\s+[\d\.]*\s*", "", line).strip()
                 if any(kw in title_text for kw in self._ROUND0_SKIP_TITLES):
                     skipping = True
@@ -811,7 +810,17 @@ class ReporterAgent(BaseAgent):
                     skipping = False
             if not skipping:
                 result.append(line)
-        return "\n".join(result)
+
+        # 对 ### 1.x 子标题重新连续编号（过滤后可能出现 1.1 1.3 1.5 等空洞）
+        renumbered = []
+        sub_idx = 0
+        for line in result:
+            m = re.match(r"^(###\s+)1\.(\d+)(\s+.+)$", line)
+            if m:
+                sub_idx += 1
+                line = f"{m.group(1)}1.{sub_idx}{m.group(3)}"
+            renumbered.append(line)
+        return "\n".join(renumbered)
 
     def _generate_ai_rel_supplement(self, ai_structural: dict, ai_data: dict) -> str:
         """生成调用关系类型分布 + 循环依赖（追加到概览）"""
