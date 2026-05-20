@@ -796,7 +796,7 @@ class ReporterAgent(BaseAgent):
     }
 
     def _filter_round0_sections(self, text: str) -> str:
-        """从 Round 0 markdown 中删除标题文字匹配的小节，并对剩余子标题重新连续编号"""
+        """从 Round 0 markdown 中删除标题文字匹配的小节，并去掉所有标题前的编号"""
         import re
         lines = text.split("\n")
         result = []
@@ -809,26 +809,10 @@ class ReporterAgent(BaseAgent):
                 else:
                     skipping = False
             if not skipping:
+                # 去掉标题前的编号（如 "### 1.3 规范文档" → "### 规范文档"）
+                line = re.sub(r"^(#{2,4})\s+[\d\.]+\s+", r"\1 ", line)
                 result.append(line)
-
-        # 对所有子标题（## 或 ### 级别，非顶级 ## 1.）去掉原编号，重新从 1.1 连续编号
-        renumbered = []
-        sub_idx = 0
-        for line in result:
-            m = re.match(r"^(#{2,4})\s+[\d\.]*\s*(.+)$", line)
-            if m:
-                hashes = m.group(1)
-                title_text = m.group(2).strip()
-                # 顶级标题（## 开头且是整个概述块的父标题）保持不变
-                if hashes == "##":
-                    sub_idx = 0  # 遇到顶级标题重置子编号
-                    renumbered.append(line)
-                else:
-                    sub_idx += 1
-                    renumbered.append(f"{hashes} 1.{sub_idx} {title_text}")
-            else:
-                renumbered.append(line)
-        return "\n".join(renumbered)
+        return "\n".join(result)
 
     def _generate_ai_rel_supplement(self, ai_structural: dict, ai_data: dict) -> str:
         """生成调用关系类型分布 + 循环依赖（追加到概览）"""
