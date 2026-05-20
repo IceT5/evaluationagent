@@ -266,6 +266,10 @@ def create_main_graph(
         route_after_loader,
         {"cicd": "cicd", "ai": "ai", "finalize": "finalize", "skip": "validate", "error_handler": "error_handler", "orchestrator": "orchestrator"}
     )
+    # 并行节点约定：cicd 和 ai 可能同时运行（route_after_loader 返回列表触发并行）。
+    # 并行节点的 run() 必须只返回自己专属的字段（cicd_* / ai_*）+ errors/current_step，
+    # 不得展开 **state，否则 LangGraph 会因同一 step 多次写入同一 key 而报 InvalidUpdateError。
+    # 新增并行分析器时遵守同样约定，并在 state.py 中为新字段使用独立前缀。
     
     workflow.add_conditional_edges(
         "cicd",

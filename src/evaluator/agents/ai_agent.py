@@ -68,13 +68,15 @@ class AIAgent(BaseAgent):
         return self._orchestrator
 
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """执行 AI 工程化分析"""
+        """执行 AI 工程化分析
+
+        并行节点约定：只返回 ai_* 专属字段 + 公共聚合字段（errors/current_step），
+        不展开 **state，避免与并行的 cicd 节点产生 LangGraph 并发写冲突。
+        """
         project_path = state.get("project_path")
-        storage_dir = state.get("storage_dir")
 
         if not project_path:
             return {
-                **state,
                 "current_step": "ai",
                 "errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"],
             }
@@ -82,7 +84,6 @@ class AIAgent(BaseAgent):
         # Check if AI analysis is disabled
         if not state.get("run_ai", True):
             return {
-                **state,
                 "current_step": "ai",
                 "ai_strategy": "skip",
             }
@@ -117,7 +118,6 @@ class AIAgent(BaseAgent):
             except InterruptException:
                 print(f"\n  用户中断，停止执行")
                 return {
-                    **state,
                     "current_step": "ai",
                     "ai_report_md": None,
                     "errors": state.get("errors", []) + ["用户中断"],
@@ -132,7 +132,6 @@ class AIAgent(BaseAgent):
                     continue
                 else:
                     return {
-                        **state,
                         "current_step": "ai",
                         "ai_report_md": None,
                         "errors": state.get("errors", []) + [f"AIAgent: {e}"],
@@ -140,7 +139,6 @@ class AIAgent(BaseAgent):
 
         if result_state is None:
             return {
-                **state,
                 "current_step": "ai",
                 "ai_report_md": None,
                 "errors": state.get("errors", []) + ["AIAgent: 未知错误"],
@@ -156,10 +154,24 @@ class AIAgent(BaseAgent):
             print(f"  AI 工程化分析未产出报告")
         print(f"{'='*50}")
 
-        # Return result with error propagation
         result_errors = result_state.get("errors", [])
         return {
-            **result_state,
             "current_step": "ai",
+            "ai_data": result_state.get("ai_data"),
+            "ai_data_path": result_state.get("ai_data_path"),
+            "ai_item_count": result_state.get("ai_item_count", 0),
+            "ai_strategy": result_state.get("ai_strategy"),
+            "ai_rounds_data": result_state.get("ai_rounds_data"),
+            "ai_assembled_data": result_state.get("ai_assembled_data"),
+            "ai_batch_outputs_data": result_state.get("ai_batch_outputs_data"),
+            "ai_item_summary_cards": result_state.get("ai_item_summary_cards"),
+            "ai_domain_mapping_data": result_state.get("ai_domain_mapping_data"),
+            "ai_organized_domain_details": result_state.get("ai_organized_domain_details"),
+            "ai_structural_features": result_state.get("ai_structural_features"),
+            "ai_quality_check_result": result_state.get("ai_quality_check_result"),
+            "ai_report_md": result_state.get("ai_report_md"),
+            "ai_analysis_summary": result_state.get("ai_analysis_summary"),
+            "ai_retry_count": result_state.get("ai_retry_count", 0),
+            "ai_tool_quota_per_item": result_state.get("ai_tool_quota_per_item", 0),
             "errors": state.get("errors", []) + result_errors,
         }

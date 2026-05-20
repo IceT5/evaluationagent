@@ -74,13 +74,16 @@ class CICDAgent(BaseAgent):
         return self._orchestrator
     
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """执行 CI/CD 分析"""
+        """执行 CI/CD 分析
+
+        并行节点约定：只返回 cicd_* 专属字段 + 公共聚合字段（errors/current_step），
+        不展开 **state，避免与并行的 ai 节点产生 LangGraph 并发写冲突。
+        """
         project_path = state.get("project_path")
         storage_dir = state.get("storage_dir")
-        
+
         if not project_path:
             return {
-                **state,
                 "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": "项目路径未设置"},
                 "errors": state.get("errors", []) + ["CICDAgent: 项目路径未设置"],
@@ -121,72 +124,90 @@ class CICDAgent(BaseAgent):
                 break
                 
             except InterruptException:
-                # 用户中断：立即停止，不重试
                 print(f"\n⚠️  用户中断，停止执行")
                 return {
-                    **state,
                     "current_step": "cicd",
                     "cicd_analysis": {"status": "interrupted", "error": "用户中断"},
                     "errors": state.get("errors", []) + ["用户中断"],
                 }
-                
+
             except Exception as e:
                 import traceback
                 traceback.print_exc()
-                
+
                 if attempt < max_retries - 1:
                     print(f"  [CICDAgent] 发生异常，准备重试...")
                     continue
                 else:
                     return {
-                        **state,
                         "current_step": "cicd",
                         "cicd_analysis": {"status": "failed", "error": str(e)},
                         "errors": state.get("errors", []) + [f"CICDAgent: {e}"],
                     }
-        
+
         if result_state is None:
             return {
-                **state,
                 "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": "未知错误"},
                 "errors": state.get("errors", []) + ["CICDAgent: 未知错误"],
             }
-        
+
         output_dir = storage_dir or project_path
-        
+
         if result_state.get("errors"):
             return {
-                **state,
                 "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": str(result_state.get("errors"))},
                 "ci_data": result_state.get("ci_data"),
+                "ci_data_path": result_state.get("ci_data_path"),
                 "workflow_count": result_state.get("workflow_count", 0),
-                "organized_stage_details": result_state.get("organized_stage_details"),
-                "cicd_report_md": result_state.get("cicd_report_md"),
+                "cicd_rounds_data": result_state.get("cicd_rounds_data"),
+                "cicd_assembled_data": result_state.get("cicd_assembled_data"),
+                "cicd_batch_outputs_data": result_state.get("cicd_batch_outputs_data"),
                 "architecture_json": result_state.get("architecture_json"),
+                "architecture_json_path": result_state.get("architecture_json_path"),
+                "cicd_report_md": result_state.get("cicd_report_md"),
+                "analysis_summary": result_state.get("analysis_summary"),
+                "section_assignment_result": result_state.get("section_assignment_result"),
+                "organized_stage_details": result_state.get("organized_stage_details"),
+                "report_artifacts": result_state.get("report_artifacts"),
+                "contract_check_result": result_state.get("contract_check_result"),
+                "validation_result": result_state.get("validation_result"),
                 "errors": state.get("errors", []) + result_state.get("errors", []),
             }
-        
+
         workflow_count = result_state.get("workflow_count", 0)
         actions_count = len(result_state.get("ci_data", {}).get("actions", []))
-        
+
         print(f"\n{'='*50}")
         print("  CI/CD 分析完成!")
         print(f"{'='*50}")
-        
-        return result_state | {
+
+        return {
             "current_step": "cicd",
             "cicd_analysis": {
                 "status": "success",
                 "workflows_count": workflow_count,
                 "actions_count": actions_count,
                 "ci_data_path": result_state.get("ci_data_path"),
-                # 字段名映射：内部 state 使用 cicd_report_md，对外接口 cicd_analysis 使用 report_path
-                # 这样保持向后兼容，同时内部代码使用统一的命名规范
                 "report_path": result_state.get("cicd_report_md"),
                 "architecture_json_path": result_state.get("architecture_json_path"),
                 "analysis_summary_path": f"{output_dir}/cicd/analysis_summary.json",
             },
+            "ci_data": result_state.get("ci_data"),
+            "ci_data_path": result_state.get("ci_data_path"),
+            "workflow_count": workflow_count,
+            "cicd_rounds_data": result_state.get("cicd_rounds_data"),
+            "cicd_assembled_data": result_state.get("cicd_assembled_data"),
+            "cicd_batch_outputs_data": result_state.get("cicd_batch_outputs_data"),
+            "architecture_json": result_state.get("architecture_json"),
+            "architecture_json_path": result_state.get("architecture_json_path"),
+            "cicd_report_md": result_state.get("cicd_report_md"),
+            "analysis_summary": result_state.get("analysis_summary"),
+            "section_assignment_result": result_state.get("section_assignment_result"),
+            "organized_stage_details": result_state.get("organized_stage_details"),
+            "report_artifacts": result_state.get("report_artifacts"),
+            "contract_check_result": result_state.get("contract_check_result"),
+            "validation_result": result_state.get("validation_result"),
             "errors": state.get("errors", []),
         }
