@@ -77,14 +77,12 @@ class AIAgent(BaseAgent):
 
         if not project_path:
             return {
-                "current_step": "ai",
                 "errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"],
             }
 
         # Check if AI analysis is disabled
         if not state.get("run_ai", True):
             return {
-                "current_step": "ai",
                 "ai_strategy": "skip",
             }
 
@@ -118,7 +116,6 @@ class AIAgent(BaseAgent):
             except InterruptException:
                 print(f"\n  用户中断，停止执行")
                 return {
-                    "current_step": "ai",
                     "ai_report_md": None,
                     "errors": state.get("errors", []) + ["用户中断"],
                 }
@@ -132,14 +129,12 @@ class AIAgent(BaseAgent):
                     continue
                 else:
                     return {
-                        "current_step": "ai",
                         "ai_report_md": None,
                         "errors": state.get("errors", []) + [f"AIAgent: {e}"],
                     }
 
         if result_state is None:
             return {
-                "current_step": "ai",
                 "ai_report_md": None,
                 "errors": state.get("errors", []) + ["AIAgent: 未知错误"],
             }
@@ -156,7 +151,6 @@ class AIAgent(BaseAgent):
 
         result_errors = result_state.get("errors", [])
         return {
-            "current_step": "ai",
             "ai_data": result_state.get("ai_data"),
             "ai_data_path": result_state.get("ai_data_path"),
             "ai_item_count": result_state.get("ai_item_count", 0),

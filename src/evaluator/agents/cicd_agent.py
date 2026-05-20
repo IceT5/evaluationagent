@@ -84,7 +84,6 @@ class CICDAgent(BaseAgent):
 
         if not project_path:
             return {
-                "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": "项目路径未设置"},
                 "errors": state.get("errors", []) + ["CICDAgent: 项目路径未设置"],
             }
@@ -126,7 +125,6 @@ class CICDAgent(BaseAgent):
             except InterruptException:
                 print(f"\n⚠️  用户中断，停止执行")
                 return {
-                    "current_step": "cicd",
                     "cicd_analysis": {"status": "interrupted", "error": "用户中断"},
                     "errors": state.get("errors", []) + ["用户中断"],
                 }
@@ -140,14 +138,12 @@ class CICDAgent(BaseAgent):
                     continue
                 else:
                     return {
-                        "current_step": "cicd",
                         "cicd_analysis": {"status": "failed", "error": str(e)},
                         "errors": state.get("errors", []) + [f"CICDAgent: {e}"],
                     }
 
         if result_state is None:
             return {
-                "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": "未知错误"},
                 "errors": state.get("errors", []) + ["CICDAgent: 未知错误"],
             }
@@ -156,7 +152,6 @@ class CICDAgent(BaseAgent):
 
         if result_state.get("errors"):
             return {
-                "current_step": "cicd",
                 "cicd_analysis": {"status": "failed", "error": str(result_state.get("errors"))},
                 "ci_data": result_state.get("ci_data"),
                 "ci_data_path": result_state.get("ci_data_path"),
@@ -184,7 +179,6 @@ class CICDAgent(BaseAgent):
         print(f"{'='*50}")
 
         return {
-            "current_step": "cicd",
             "cicd_analysis": {
                 "status": "success",
                 "workflows_count": workflow_count,
