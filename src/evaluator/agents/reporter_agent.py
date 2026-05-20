@@ -734,7 +734,7 @@ class ReporterAgent(BaseAgent):
             if r.get("round_id") == "round_0":
                 text = r.get("response", "")
                 if text:
-                    text = self._filter_round0_sections(text, {"1.2", "1.4", "1.6", "1.7"})
+                    text = self._filter_round0_sections(text)
                     round0_html = self._md_to_html(text)
                 break
 
@@ -787,18 +787,28 @@ class ReporterAgent(BaseAgent):
     </div>
 </div><!-- /tab-ai -->'''
 
-    def _filter_round0_sections(self, text: str, skip_nums: set) -> str:
-        """从 Round 0 markdown 中删除指定编号的 ### 小节（已被 4 色卡取代）"""
+    # 已被 4 色卡取代、需从 Round 0 文本中过滤掉的标题关键词
+    _ROUND0_SKIP_TITLES = {
+        "Agent/Skill/Config 数量与分布",
+        "调用关系密度",
+        "调用关系类型分布",
+        "循环依赖",
+    }
+
+    def _filter_round0_sections(self, text: str) -> str:
+        """从 Round 0 markdown 中删除标题文字匹配的小节（已被 4 色卡取代）"""
         import re
         lines = text.split("\n")
         result = []
         skipping = False
         for line in lines:
-            m = re.match(r"^###\s+1\.(\d+)", line)
-            if m:
-                skipping = m.group(1) in skip_nums
-            elif re.match(r"^##", line):
-                skipping = False
+            if re.match(r"^#{2,4}\s+", line):
+                # 提取标题文字（去掉 ## / ### 前缀和编号）
+                title_text = re.sub(r"^#{2,4}\s+[\d\.]*\s*", "", line).strip()
+                if any(kw in title_text for kw in self._ROUND0_SKIP_TITLES):
+                    skipping = True
+                else:
+                    skipping = False
             if not skipping:
                 result.append(line)
         return "\n".join(result)
