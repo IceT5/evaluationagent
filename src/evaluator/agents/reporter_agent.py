@@ -1164,20 +1164,20 @@ class ReporterAgent(BaseAgent):
                 if boundary:
                     body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
                 if detail_md:
-                    body_parts.append(f'<div class="ai-detail-content"><p><strong>详细分析：</strong></p>{self._md_to_html(detail_md)}</div>')
+                    body_parts.append(f'<p><strong>详细分析：</strong></p><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
                 if call_relations:
-                    body_parts.append(f'<div class="ai-call-relations"><p><strong>调用关系：</strong></p>{self._md_to_html(call_relations)}</div>')
+                    body_parts.append(f'<p><strong>调用关系：</strong></p><div class="ai-call-relations">{self._md_to_html(call_relations)}</div>')
                 if issues:
                     issue_lines = []
                     for issue in issues:
                         if isinstance(issue, dict):
                             sev = issue.get("severity", "minor").lower()
-                            desc = issue.get("description", "")
-                            issue_lines.append(f'<div style="margin:4px 0"><span class="ai-issue-badge {sev}">{sev}</span> {self._escape_html(desc)}</div>')
+                            desc = re.sub(r'`([^`]+)`', r'<code>\1</code>', self._escape_html(issue.get("description", "")))
+                            issue_lines.append(f'<div style="margin:4px 0"><span class="ai-issue-badge {sev}">{sev}</span> {desc}</div>')
                     body_parts.append('<div class="ai-issues"><strong>问题点：</strong>' + "".join(issue_lines) + '</div>')
                 if evidence:
                     ev_items = "".join(f'<li>{self._escape_html(ev)}</li>' for ev in evidence if isinstance(ev, str))
-                    body_parts.append(f'<ul class="ai-evidence-list"><strong>证据：</strong>{ev_items}</ul>')
+                    body_parts.append(f'<p><strong>证据：</strong></p><ul class="ai-evidence-list">{ev_items}</ul>')
 
                 item_id = f"ai-item-{self._to_anchor(item_name)}"
                 item_cards.append(f'''
@@ -1993,16 +1993,16 @@ class ReporterAgent(BaseAgent):
         .ai-modal-badge.spec  { background: #8e44ad; color: #fff; }
         .ai-detail-content strong {
             display: inline;
-            color: #c0d0f0;
-            font-size: 13px;
             font-weight: 600;
         }
+        .ai-detail-content h3 { font-size: 14px; font-weight: 600; margin: 14px 0 4px; }
+        .ai-detail-content h4 { font-size: 13px; font-weight: 600; margin: 10px 0 4px; }
         .ai-detail-content p { margin: 4px 0 8px; }
         .ai-detail-content ol, .ai-detail-content ul { margin: 4px 0 8px; padding-left: 20px; }
-        .ai-call-relations { margin-top: 12px; font-size: 14px; }
+        .ai-call-relations { margin-top: 12px; }
         .ai-call-relations p { margin: 2px 0; }
         .ai-issues { margin-top: 12px; }
-        .ai-evidence-list { margin-top: 12px; padding-left: 16px; font-size: 13px; color: #a0a0c0; }
+        .ai-evidence-list { margin-top: 4px; padding-left: 16px; color: #a0a0c0; }
 
         /* 多页签 */
         .tab-header {
@@ -3409,8 +3409,8 @@ class ReporterAgent(BaseAgent):
         
         html = '\n'.join(result_lines)
         
-        html = re.sub(r'^####\s+(.+)$', r'<h4>\1</h4>', html, flags=re.MULTILINE)
-        html = re.sub(r'^###\s+(.+)$', r'<h3>\1</h3>', html, flags=re.MULTILINE)
+        html = re.sub(r'^####\s+(.+)$', r'\n<h4>\1</h4>\n', html, flags=re.MULTILINE)
+        html = re.sub(r'^###\s+(.+)$', r'\n<h3>\1</h3>\n', html, flags=re.MULTILINE)
         html = re.sub(r'^##\s+(.+)$', r'<h2>\1</h2>', html, flags=re.MULTILINE)
         
         html = re.sub(r'\*\*(.+?)\*\*', r'<strong>\1</strong>', html)
