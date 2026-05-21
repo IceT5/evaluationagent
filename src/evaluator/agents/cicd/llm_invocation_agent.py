@@ -554,44 +554,24 @@ def extract_architecture_json(response: str) -> dict:
 def merge_to_markdown(data: dict) -> str:
     """将结构化数据合并为 Markdown"""
     import json
-    
+
     parts = []
-    
-    if data["overview"]:
+
+    if data.get("overview"):
         parts.append(data["overview"])
-    
-    if data["stage_division"]:
+
+    if data.get("stage_division"):
         parts.append(data["stage_division"])
-    
-    if data["architecture_diagram"]:
+
+    if data.get("architecture_diagram"):
         parts.append(data["architecture_diagram"])
-    
-    findings_parts = ["## 关键发现和建议"]
-    
-    if data["scores"]:
-        findings_parts.append("\n### 架构特点总结\n")
-        findings_parts.append(_format_scores_table(data["scores"]))
-    
-    if data["strengths"]:
-        findings_parts.append("\n### 优势架构模式\n")
-        findings_parts.append(_format_strengths(data["strengths"]))
-    
-    if data["weaknesses"]:
-        findings_parts.append("\n### 架构问题\n")
-        findings_parts.append(_format_weaknesses(data["weaknesses"]))
-    
-    if data["recommendations"]:
-        findings_parts.append("\n### 改进建议\n")
-        findings_parts.append(_format_recommendations(data["recommendations"]))
-    
-    parts.append("\n".join(findings_parts))
-    
-    if data["call_tree"]:
+
+    if data.get("call_tree"):
         parts.append(data["call_tree"])
-    
-    if data["architecture_json"]:
+
+    if data.get("architecture_json"):
         parts.append("<!-- ARCHITECTURE_JSON\n" + json.dumps(data["architecture_json"], ensure_ascii=False, indent=2) + "\nARCHITECTURE_JSON -->")
-    
+
     return "\n\n---\n\n".join(parts)
 
 
