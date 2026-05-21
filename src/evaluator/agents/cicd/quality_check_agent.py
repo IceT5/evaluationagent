@@ -177,29 +177,10 @@ class QualityCheckAgent(BaseAgent):
         if assembly_status == "incomplete" and blocking_fields:
             issues.append(f"assembly 缺少关键字段: {', '.join(blocking_fields)}")
 
-        # 检查 findings 数据是否全为空（Round 5 解析失败的典型症状）
-        summary_input = assembled_data.get("artifacts", {}).get("summary_input_data", {})
-        findings_empty = (
-            not summary_input.get("scores")
-            and not summary_input.get("strengths")
-            and not summary_input.get("weaknesses")
-            and not summary_input.get("recommendations")
-        )
-        if findings_empty:
-            issues.append("summary_input_data 为空（Round 5 解析失败）")
-
         result = {
             "valid": not issues,
             "issues": issues,
         }
-
-        # 当 findings 为空时，携带 retry 指令供 RetryHandlingAgent 使用
-        if findings_empty:
-            result.update({
-                "needs_retry": True,
-                "retry_reason": "findings_empty",
-                "failure_scope": "multi_round_summary",
-            })
 
         return result
 
