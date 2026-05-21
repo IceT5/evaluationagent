@@ -108,14 +108,13 @@ def generate_multi_round_prompts(raw_data: Dict, output_dir: str, max_workflows_
     
     main_system_prompt = _generate_multi_round_system_prompt()
     
-    # 构建 main_rounds (6轮)
+    # 构建 main_rounds (5轮，Round 5 summary 已移至独立后置节点 CICDSummaryGenerationAgent)
     main_rounds = []
     main_rounds.append(_generate_round_0(raw_data))
     main_rounds.append(_generate_round_1(raw_data))
     main_rounds.append(_generate_round_2())
     main_rounds.append(_generate_round_3())
     main_rounds.append(_generate_round_4())
-    main_rounds.append(_generate_round_5())
     
     print(f"  [Multi-Round] 生成了 {len(main_rounds)} 个 rounds 用于 main 分析")
     
@@ -1469,56 +1468,6 @@ def _generate_round_4() -> str:
 ```
 
 只输出此章节，不要其他内容。
-"""
-
-
-def _generate_round_5() -> str:
-    """Round 5: 合并JSON输出"""
-    return """# CI/CD 架构分析 - 评分与建议
-
-## 输出要求
-
-请输出分析结果JSON。
-
-**输出格式**：
-```json
-{
-  "scores": {
-    "architecture_design": {"score": 8, "rationale": "工作流按阶段清晰划分，依赖关系明确"},
-    "best_practices": {"score": 7, "rationale": "使用了缓存和矩阵构建，但缺少复用策略"},
-    "security": {"score": 6, "rationale": "缺少安全扫描步骤，密钥管理需加强"},
-    "maintainability": {"score": 7, "rationale": "脚本复用较好，但文档不够完整"},
-    "scalability": {"score": 6, "rationale": "支持多平台构建，但环境配置分散"}
-  },
-  "strengths": [
-    {"title": "矩阵构建策略", "description": "使用矩阵策略支持多平台并行构建", "evidence": "workflow中使用matrix配置"},
-    {"title": "缓存优化", "description": "完善的缓存配置加速构建", "evidence": "配置了pip、ccache等缓存"}
-  ],
-  "weaknesses": [
-    {"title": "缺乏安全扫描", "description": "未集成安全扫描工具", "impact": "可能存在安全漏洞", "suggestion": "集成Snyk或Trivy"}
-  ],
-  "recommendations": [
-    {"priority": "high", "content": "添加安全扫描步骤", "expected_benefit": "提高代码安全性"},
-    {"priority": "medium", "content": "优化缓存策略", "expected_benefit": "减少构建时间"}
-  ]
-}
-```
-
-**评分标准（1-10分）**：
-- 9-10: 优秀，业界最佳实践
-- 7-8: 良好，大部分实践到位
-- 5-6: 一般，有明显短板
-- 3-4: 较差，需要系统性改进
-- 1-2: 很差，建议重构
-
-**严格要求**：
-1. 必须使用 ```json 代码块包裹
-2. scores包含全部5个维度
-3. strengths至少2个
-4. weaknesses至少1个
-5. recommendations按优先级排序（high > medium > low）
-
-只输出JSON，不要其他内容。
 """
 
 

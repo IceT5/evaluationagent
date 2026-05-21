@@ -67,10 +67,6 @@ def parse_multi_round_responses(responses: List[str]) -> dict:
         "overview": "",
         "stage_division": "",
         "architecture_diagram": "",
-        "scores": {},
-        "strengths": [],
-        "weaknesses": [],
-        "recommendations": [],
         "call_tree": "",
         "architecture_json": {},
         "merged_response": "",
@@ -103,18 +99,7 @@ def parse_multi_round_responses(responses: List[str]) -> dict:
         elif round_num == 4:
             # Round 4: 调用关系树
             result["call_tree"] = resp
-        
-        elif round_num == 5:
-            # Round 5: 合并JSON输出
-            data = extract_json_from_response(resp, round_num)
-            result["scores"] = data.get("scores", {})
-            result["strengths"] = data.get("strengths", [])
-            result["weaknesses"] = data.get("weaknesses", [])
-            result["recommendations"] = data.get("recommendations", [])
-            
-            if not result["scores"]:
-                result["parse_warnings"].append(f"Round {i}: scores 提取失败")
-    
+
     required = ["overview", "stage_division"]
     for field in required:
         if not result.get(field):
@@ -794,13 +779,6 @@ class LLMInvocationAgent(BaseAgent):
                         {"architecture_diagram": parsed_main_data.get("architecture_diagram")}
                         if idx == 3 else
                         {"call_tree": parsed_main_data.get("call_tree")}
-                        if idx == 4 else
-                        {
-                            "scores": parsed_main_data.get("scores", {}),
-                            "strengths": parsed_main_data.get("strengths", []),
-                            "weaknesses": parsed_main_data.get("weaknesses", []),
-                            "recommendations": parsed_main_data.get("recommendations", []),
-                        }
                     ),
                     "protocol_status": "ok" if response else "invalid",
                     "errors": [],
@@ -809,7 +787,7 @@ class LLMInvocationAgent(BaseAgent):
                 for idx, (response, stage_type) in enumerate(
                     zip(
                         round_responses,
-                        ["overview", "stage_division", "architecture_json", "architecture_diagram", "call_tree", "summary"],
+                        ["overview", "stage_division", "architecture_json", "architecture_diagram", "call_tree"],
                     )
                 )
             ],

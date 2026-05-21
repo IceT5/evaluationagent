@@ -1,4 +1,4 @@
-"""多轮对话校验 Agent - 6 个 round 的 parsed_artifacts 硬校验"""
+"""多轮对话校验 Agent - 5 个 round 的 parsed_artifacts 硬校验"""
 from typing import Any, Dict, List, Tuple
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
@@ -7,7 +7,7 @@ from evaluator.agents.base_agent import BaseAgent, AgentMeta
 class MultiRoundCheckAgent(BaseAgent):
     """多轮对话校验 Agent
 
-    在 LLMInvocationAgent 之后、ResultMergingAgent 之前，对 6 个 round 的
+    在 LLMInvocationAgent 之后、ResultMergingAgent 之前，对 5 个 round 的
     parsed_artifacts 做硬校验。任一 round 失败即请求整组多轮对话重跑。
 
     校验规则：
@@ -16,7 +16,6 @@ class MultiRoundCheckAgent(BaseAgent):
     - Round 2: architecture_json 是 dict 且含 layers 键且 layers 非空
     - Round 3: architecture_diagram 非空字符串
     - Round 4: call_tree 非空字符串
-    - Round 5: scores/strengths/weaknesses/recommendations 至少一项非空
 
     通过时：清空 cicd_retry_result 和 validation_result，避免上一轮 retry 意图残留
     失败时：写入 validation_result(needs_retry=True, failure_scope='multi_round')，
@@ -27,7 +26,7 @@ class MultiRoundCheckAgent(BaseAgent):
     def describe(cls) -> AgentMeta:
         return AgentMeta(
             name="MultiRoundCheckAgent",
-            description="校验多轮对话 6 个 round 的结构化产物",
+            description="校验多轮对话 5 个 round 的结构化产物",
             category="analysis",
             inputs=["cicd_rounds_data"],
             outputs=["multi_round_check_result", "validation_result"],
@@ -137,15 +136,6 @@ class MultiRoundCheckAgent(BaseAgent):
             tree = (parsed.get("call_tree") or "").strip()
             if not tree:
                 return False, "call_tree 为空"
-            return True, ""
-
-        if round_num == 5:
-            scores = parsed.get("scores") or {}
-            strengths = parsed.get("strengths") or []
-            weaknesses = parsed.get("weaknesses") or []
-            recommendations = parsed.get("recommendations") or []
-            if not (scores or strengths or weaknesses or recommendations):
-                return False, "summary 四字段全空"
             return True, ""
 
         return True, ""

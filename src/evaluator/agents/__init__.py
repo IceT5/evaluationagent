@@ -38,7 +38,7 @@ from evaluator.agents.cicd import (
     RetryHandlingAgent,
     StageOrganizationAgent,
     ReportGenerationAgent,
-    SummaryGenerationAgent,
+    CICDSummaryGenerationAgent,
     CICDOrchestrator,
 )
 
@@ -99,7 +99,7 @@ __all__ = [
     "RetryHandlingAgent",
     "StageOrganizationAgent",
     "ReportGenerationAgent",
-    "SummaryGenerationAgent",
+    "CICDSummaryGenerationAgent",
     "CICDOrchestrator",
     # AI 子 Agent
     "AIDataExtractionAgent",

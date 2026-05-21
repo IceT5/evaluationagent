@@ -8,10 +8,8 @@ from evaluator.agents.cicd.multi_round_check_agent import MultiRoundCheckAgent
 from evaluator.agents.cicd.quality_check_agent import QualityCheckAgent
 from evaluator.agents.cicd.retry_handling_agent import RetryHandlingAgent
 from evaluator.agents.cicd.stage_organization_agent import StageOrganizationAgent
-from evaluator.agents.cicd.report_generation_agent import (
-    ReportGenerationAgent,
-    SummaryGenerationAgent,
-)
+from evaluator.agents.cicd.report_generation_agent import ReportGenerationAgent
+from evaluator.agents.cicd.cicd_summary_generation_agent import CICDSummaryGenerationAgent
 
 __all__ = [
     "CICDOrchestrator",
@@ -24,5 +22,5 @@ __all__ = [
     "RetryHandlingAgent",
     "StageOrganizationAgent",
     "ReportGenerationAgent",
-    "SummaryGenerationAgent",
+    "CICDSummaryGenerationAgent",
 ]

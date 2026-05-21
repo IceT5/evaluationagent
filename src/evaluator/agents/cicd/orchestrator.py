@@ -1,7 +1,7 @@
 """CI/CD 编排器 - 编排各个子 Agent
 
 新的编排流程：
-extract → plan → invoke → merge → check → organize → report → summary → END
+extract → plan → invoke → merge → check → cicd_summary → organize → report → END
 
 可选分支：
 - retry: 如果需要重试 (retry/supplement模式)
@@ -31,7 +31,8 @@ from .multi_round_check_agent import MultiRoundCheckAgent
 from .quality_check_agent import QualityCheckAgent
 from .retry_handling_agent import RetryHandlingAgent
 from .stage_organization_agent import StageOrganizationAgent
-from .report_generation_agent import ReportGenerationAgent, SummaryGenerationAgent
+from .report_generation_agent import ReportGenerationAgent
+from .cicd_summary_generation_agent import CICDSummaryGenerationAgent
 
 
 class BatchInputBuildAgent(BaseAgent):
@@ -54,7 +55,7 @@ class BatchInputBuildAgent(BaseAgent):
 
 class CICDOrchestrator(BaseAgent):
     """CI/CD 分析编排器
-    
+
     使用 LangGraph 编排以下 Agent：
     - DataExtractionAgent: 数据提取
     - AnalysisPlanningAgent: 策略规划
@@ -62,12 +63,12 @@ class CICDOrchestrator(BaseAgent):
     - ResultMergingAgent: 结果合并
     - QualityCheckAgent: 质量检查
     - RetryHandlingAgent: 重试处理（retry/supplement模式）
+    - CICDSummaryGenerationAgent: Final Summary（Tool Use，在 organize 之前）
     - StageOrganizationAgent: 阶段组织
     - ReportGenerationAgent: 报告生成
-    - SummaryGenerationAgent: 摘要生成
-    
+
     编排流程：
-    extract → plan → invoke → merge → check → retry? → organize → report → summary → END
+    extract → plan → invoke → merge → check → retry? → cicd_summary → organize → report → END
     """
     
     @classmethod
@@ -85,9 +86,9 @@ class CICDOrchestrator(BaseAgent):
                 "ResultMergingAgent",
                 "QualityCheckAgent",
                 "RetryHandlingAgent",
+                "CICDSummaryGenerationAgent",
                 "StageOrganizationAgent",
                 "ReportGenerationAgent",
-                "SummaryGenerationAgent",
             ],
         )
     
@@ -113,7 +114,7 @@ class CICDOrchestrator(BaseAgent):
         self.retry_handling = RetryHandlingAgent(self.llm)
         self.stage_organization = StageOrganizationAgent()
         self.report_generation = ReportGenerationAgent()
-        self.summary_generation = SummaryGenerationAgent()
+        self.summary_generation = CICDSummaryGenerationAgent(self.llm)
     
     def _create_graph(self):
         """创建 LangGraph 工作流"""
@@ -132,7 +133,7 @@ class CICDOrchestrator(BaseAgent):
         workflow.add_node("organize", self._wrap(self.stage_organization))
         workflow.add_node("retry", self._wrap(self.retry_handling))
         workflow.add_node("report", self._wrap(self.report_generation))
-        workflow.add_node("summary", self._wrap(self.summary_generation))
+        workflow.add_node("cicd_summary", self._wrap(self.summary_generation))
         workflow.add_node("fail_finalize", self._fail_finalize)
 
         workflow.set_entry_point("extract")
@@ -176,10 +177,10 @@ class CICDOrchestrator(BaseAgent):
             self._route_after_check,
             {
                 "retry": "retry",
-                "organize": "organize",
+                "cicd_summary": "cicd_summary",
             }
         )
-        
+
         workflow.add_conditional_edges(
             "retry",
             self._route_after_retry,
@@ -187,9 +188,9 @@ class CICDOrchestrator(BaseAgent):
         )
 
         workflow.add_edge("fail_finalize", END)
+        workflow.add_edge("cicd_summary", "organize")
         workflow.add_edge("organize", "report")
-        workflow.add_edge("report", "summary")
-        workflow.add_edge("summary", END)
+        workflow.add_edge("report", END)
         
         return workflow.compile()
     
@@ -218,7 +219,7 @@ class CICDOrchestrator(BaseAgent):
             return "skip"
         return "continue"
     
-    def _route_after_check(self, state: Dict[str, Any]) -> Literal["retry", "organize"]:
+    def _route_after_check(self, state: Dict[str, Any]) -> Literal["retry", "cicd_summary"]:
         """质量检查后的路由：只依赖 contract_check_result 和 validation_result"""
         contract_check_result = state.get("contract_check_result", {})
         if contract_check_result.get("status") == "failed":
@@ -228,7 +229,7 @@ class CICDOrchestrator(BaseAgent):
         if validation_result.get("needs_retry"):
             return "retry"
 
-        return "organize"
+        return "cicd_summary"
 
     def _route_after_multi_round_check(self, state: Dict[str, Any]) -> Literal["retry", "continue"]:
         """多轮对话校验后的路由：失败回 retry，通过则继续 build_batch_input"""
