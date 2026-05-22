@@ -1344,7 +1344,7 @@ class LLMInvocationAgent(BaseAgent):
             total: 总批次数
             batch_meta: 批次元数据（包含 phase_b_entities）
         """
-        max_retries = 2
+        max_retries = _get_llm_max_retries()
         retry_delay_base = _get_retry_delay()
         batch_meta = batch_meta or {}
         phase_b_entities = batch_meta.get("phase_b_entities", []) or []
