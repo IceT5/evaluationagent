@@ -175,20 +175,26 @@ class ReviewerAgent(BaseAgent):
         section_assignment_result: dict,
     ) -> dict:
         """CICD 报告审查（原 run() 的核心逻辑，不改动）"""
+        storage_dir = state.get("storage_dir") or ""
+
         ci_data_path = cicd_analysis.get("ci_data_path")
         if not ci_data_path:
-            cicd_path = Path(project_path) / "cicd" / "ci_data.json"
-            ci_data_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "ci_data.json")
+            base = Path(storage_dir) if storage_dir else Path(project_path)
+            cicd_path = base / "cicd" / "ci_data.json"
+            ci_data_path = str(cicd_path) if cicd_path.exists() else str(base / "ci_data.json")
 
-        report_path = cicd_analysis.get("report_path")
+        # 优先从 state 取 cicd_report_md（由 ReportGenerationAgent 设置，路径最可靠）
+        report_path = state.get("cicd_report_md") or cicd_analysis.get("report_path")
         if not report_path:
-            cicd_path = Path(project_path) / "cicd" / "CI_ARCHITECTURE.md"
-            report_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "CI_ARCHITECTURE.md")
+            base = Path(storage_dir) if storage_dir else Path(project_path)
+            cicd_path = base / "cicd" / "CI_ARCHITECTURE.md"
+            report_path = str(cicd_path) if cicd_path.exists() else str(base / "CI_ARCHITECTURE.md")
 
         arch_json_path = cicd_analysis.get("architecture_json_path")
         if not arch_json_path:
-            cicd_path = Path(project_path) / "cicd" / "architecture.json"
-            arch_json_path = str(cicd_path) if cicd_path.exists() else str(Path(project_path) / "architecture.json")
+            base = Path(storage_dir) if storage_dir else Path(project_path)
+            cicd_path = base / "cicd" / "architecture.json"
+            arch_json_path = str(cicd_path) if cicd_path.exists() else str(base / "architecture.json")
 
         if not Path(report_path).exists():
             print(f"  ⚠️ 未找到报告文件: {report_path}")

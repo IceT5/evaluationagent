@@ -17,9 +17,7 @@ class ReporterAgent(BaseAgent):
             name="ReporterAgent",
             description="将 CICD + AI 分析报告转换为交互式 HTML 报告",
             category="output",
-            inputs=["project_name", "review_result",  # cicd_analysis 为可选，run() 内部已做条件判断
-                    "ai_report_md", "ai_organized_domain_details",
-                    "ai_analysis_summary", "ai_data", "ai_structural_features"],
+            inputs=["project_name", "review_result"],  # ai_*/cicd_* 均为可选，run() 内部已做条件判断
             outputs=["html_report", "report_path"],
             dependencies=["ReviewerAgent"],
         )
