@@ -61,7 +61,8 @@ class ReportGenerationAgent(BaseAgent):
                     lines.append(f"## {stage.get('stage_name', '')}\n")
                     if stage.get("description"):
                         lines.append(f"{stage.get('description')}\n")
-                    for wf_idx, wf in enumerate(stage.get("workflows", []), start=1):
+                    workflows = stage.get("workflows", [])
+                    for wf_idx, wf in enumerate(workflows, start=1):
                         detail = wf.get("detail_markdown", "")
                         if detail:
                             new_num = f"{stage_idx}.{wf_idx}"
@@ -82,7 +83,12 @@ class ReportGenerationAgent(BaseAgent):
                                     count=1,
                                     flags=_re.MULTILINE,
                                 )
+                            # 去掉 detail 内部的 --- 分隔符行
+                            new_detail = _re.sub(r'^\s*---\s*$', '', new_detail, flags=_re.MULTILINE)
+                            # 清理多余空行
+                            new_detail = _re.sub(r'\n{3,}', '\n\n', new_detail).strip()
                             lines.append(new_detail)
+                            lines.append("\n\n---\n")
                     lines.append("")
                 continue
 

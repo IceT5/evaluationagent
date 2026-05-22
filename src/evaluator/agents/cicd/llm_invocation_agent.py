@@ -216,6 +216,40 @@ def build_stage_mapping_data(
     }
 
 
+def _clean_incremental_markdown(text: str) -> str:
+    """清洗 Phase B 补证内容，使其适合嵌入 workflow detail 章节：
+    1. 删除"调用工具"类章节（对最终报告无意义）
+    2. 删除内部 --- 分隔符（分节由外层渲染控制）
+    3. 相对降级标题：最高级降到 ####，内部层级差保持不变
+    """
+    # 1. 删除"调用工具"章节（匹配各种命名变体，删到下一个同级或更高级标题）
+    text = re.sub(
+        r'^(#{1,6})\s+(?:调用工具|调用的工具|工具调用清单|工具调用列表|调用工具列表|Tools called)[^\n]*\n'
+        r'(?:(?!\1[^#])(?!#{1,6}\s).*\n)*',
+        '',
+        text,
+        flags=re.MULTILINE,
+    )
+
+    # 2. 删除独立的 --- 分隔符行
+    text = re.sub(r'^\s*---\s*$', '', text, flags=re.MULTILINE)
+
+    # 3. 相对降级标题：找最高级，整体下移使最高级变为 ####（4级）
+    heading_levels = [len(m.group(1)) for m in re.finditer(r'^(#{1,6})\s', text, re.MULTILINE)]
+    if heading_levels:
+        min_level = min(heading_levels)
+        shift = 4 - min_level  # min_level=2 → shift=2；min_level=3 → shift=1；min_level=4 → shift=0
+        if shift > 0:
+            def _shift_heading(m: re.Match) -> str:
+                new_level = min(len(m.group(1)) + shift, 6)
+                return '#' * new_level + ' '
+            text = re.sub(r'^(#{1,6})\s', _shift_heading, text, flags=re.MULTILINE)
+
+    # 清理多余空行（连续超过2个空行压缩为1个）
+    text = re.sub(r'\n{3,}', '\n\n', text)
+    return text.strip()
+
+
 def _extract_batch_workflow_details(response: str) -> Dict[str, Dict[str, Any]]:
     """从 batch markdown 中提取 workflow 详情。"""
     workflow_details: Dict[str, Dict[str, Any]] = {}
@@ -863,8 +897,9 @@ class LLMInvocationAgent(BaseAgent):
                         if wf_name and wf_name in workflow_details_data["workflow_entries"]:
                             entry = workflow_details_data["workflow_entries"][wf_name]
                             existing = entry.get("detail_markdown", "")
-                            entry["detail_markdown"] = existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + incremental
-                            print(f"  [B4] 回挂 entity_tool_outputs → {wf_name} (+{len(incremental)} 字符)")
+                            cleaned = _clean_incremental_markdown(incremental)
+                            entry["detail_markdown"] = existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + cleaned
+                            print(f"  [B4] 回挂 entity_tool_outputs → {wf_name} (+{len(cleaned)} 字符)")
 
         if not script_analysis_data["scripts_section_markdown"]:
             script_analysis_data["scripts_section_markdown"] = "## 脚本目录索引\n\n未检测到独立脚本文件。\n"
