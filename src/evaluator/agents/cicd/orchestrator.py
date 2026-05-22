@@ -108,7 +108,7 @@ class CICDOrchestrator(BaseAgent):
         self.planning = AnalysisPlanningAgent()
         self.invocation = LLMInvocationAgent(self.llm)
         self.batch_input_build = BatchInputBuildAgent()
-        self.merging = ResultMergingAgent()
+        self.merging = ResultMergingAgent(self.llm)
         self.multi_round_check = MultiRoundCheckAgent()
         self.quality_check = QualityCheckAgent(self.llm)
         self.retry_handling = RetryHandlingAgent(self.llm)

@@ -171,12 +171,16 @@ def _format_recommendation_item(item) -> str:
 
 class ResultMergingAgent(BaseAgent):
     """结果合并 Agent
-    
+
     职责：合并多个 LLM 响应为一个完整的报告
     输入：EvaluatorState.llm_responses, ci_data
     输出：EvaluatorState.merged_response
     """
-    
+
+    def __init__(self, llm=None):
+        super().__init__()
+        self.llm = llm
+
     @classmethod
     def describe(cls) -> AgentMeta:
         return AgentMeta(
@@ -187,7 +191,7 @@ class ResultMergingAgent(BaseAgent):
             outputs=["merged_response"],
             dependencies=["LLMInvocationAgent"],
         )
-    
+
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """执行合并（LangGraph 节点接口）"""
         responses = state.get("llm_responses", [])
@@ -489,13 +493,6 @@ class ResultMergingAgent(BaseAgent):
             if findings:
                 findings_content = findings
 
-        script_optimization = self._extract_script_optimization(script_responses)
-        if script_optimization:
-            if findings_content:
-                findings_content = findings_content.rstrip() + "\n\n" + script_optimization
-            else:
-                findings_content = script_optimization
-
         if findings_content:
             merged.append(findings_content)
 
@@ -524,14 +521,14 @@ class ResultMergingAgent(BaseAgent):
         if overview_sections.get('json'):
             merged.append(overview_sections['json'])
 
-        # 脚本目录索引：从 ci_data.json 生成基础内容，追加 script 响应的调用关系
+        # 脚本目录索引：从 ci_data.json 生成基础内容，追加 LLM 合并后的脚本调用关系和优化建议
         scripts_section = self._generate_scripts_section(ci_data_path, key_config_section)
-        script_call_relations = self._extract_script_call_relations(script_responses)
-        if script_call_relations:
+        consolidated = self._consolidate_script_sections(script_responses)
+        if consolidated:
             if scripts_section:
-                scripts_section = scripts_section.rstrip() + "\n\n" + script_call_relations
+                scripts_section = scripts_section.rstrip() + "\n\n" + consolidated
             else:
-                scripts_section = script_call_relations
+                scripts_section = consolidated
         if scripts_section:
             merged.append(scripts_section)
 
@@ -830,6 +827,120 @@ class ResultMergingAgent(BaseAgent):
             return ""
         return "### 脚本配置优化建议\n\n" + "\n\n".join(all_parts)
 
+    def _consolidate_script_sections(self, script_responses: List[str]) -> str:
+        """用 LLM 合并多批次的脚本调用关系和配置优化建议，去重精简。
+
+        无 LLM 时回退到行级去重逻辑。
+        """
+        def _extract_h3_section(text: str, title_keyword: str) -> str:
+            """提取 ### 级别章节内容（不含标题行）"""
+            lines = text.split('\n')
+            result = []
+            in_section = False
+            for line in lines:
+                if re.match(r'^###\s+', line) and title_keyword in line:
+                    in_section = True
+                    continue
+                if in_section and re.match(r'^##', line):
+                    break
+                if in_section:
+                    result.append(line)
+            return '\n'.join(result).strip()
+
+        call_relations_parts = []
+        optimization_parts = []
+        for resp in script_responses:
+            rel = _extract_h3_section(resp, "脚本调用关系")
+            if rel:
+                call_relations_parts.append(rel)
+            opt = _extract_h3_section(resp, "配置优化建议")
+            if opt:
+                optimization_parts.append(opt)
+
+        if not call_relations_parts and not optimization_parts:
+            return ""
+
+        # 无 LLM 时：行级去重拼接
+        if not self.llm:
+            result_parts = []
+            if call_relations_parts:
+                seen: set = set()
+                deduped = []
+                for part in call_relations_parts:
+                    for line in part.splitlines():
+                        stripped = line.strip()
+                        if stripped and stripped not in seen:
+                            seen.add(stripped)
+                            deduped.append(line)
+                result_parts.append("### 脚本调用关系\n\n" + "\n".join(deduped))
+            if optimization_parts:
+                seen_opt: set = set()
+                deduped_opt = []
+                for part in optimization_parts:
+                    for line in part.splitlines():
+                        stripped = line.strip()
+                        # 优化建议按条目去重：忽略编号前缀，用内容去重
+                        content = re.sub(r'^\d+\.\s*', '', stripped)
+                        if content and content not in seen_opt:
+                            seen_opt.add(content)
+                            deduped_opt.append(line)
+                result_parts.append("### 脚本配置优化建议\n\n" + "\n".join(deduped_opt))
+            return "\n\n".join(result_parts)
+
+        # 有 LLM 时：一次调用合并去重
+        sections_to_merge = []
+        if call_relations_parts:
+            sections_to_merge.append(
+                "## 脚本调用关系（多批次原始内容）\n\n"
+                + "\n\n---批次分隔---\n\n".join(call_relations_parts)
+            )
+        if optimization_parts:
+            sections_to_merge.append(
+                "## 配置优化建议（多批次原始内容）\n\n"
+                + "\n\n---批次分隔---\n\n".join(optimization_parts)
+            )
+
+        prompt = (
+            "以下是多个批次的脚本分析结果，请合并去重，保留有价值的信息，删除重复内容，"
+            "输出一份简洁的合并版本。\n\n"
+            "要求：\n"
+            "- 脚本调用关系：合并为一份，去掉重复的调用路径，保留完整的调用链信息\n"
+            "- 配置优化建议：合并为一份编号列表，去掉重复建议，保留具体可操作的建议\n"
+            "- 输出格式：先输出 ### 脚本调用关系，再输出 ### 配置优化建议\n"
+            "- 不要添加任何额外说明，直接输出合并后的内容\n\n"
+            + "\n\n".join(sections_to_merge)
+        )
+
+        try:
+            response = self.llm.chat(prompt)
+            print(f"  [Merge] 脚本章节 LLM 合并完成 ({len(response)} 字符)")
+            return response.strip()
+        except Exception as e:
+            print(f"  [Merge] 脚本章节 LLM 合并失败，回退到行级去重: {e}")
+            result_parts = []
+            if call_relations_parts:
+                seen2: set = set()
+                deduped2 = []
+                for part in call_relations_parts:
+                    for line in part.splitlines():
+                        stripped = line.strip()
+                        if stripped and stripped not in seen2:
+                            seen2.add(stripped)
+                            deduped2.append(line)
+                result_parts.append("### 脚本调用关系\n\n" + "\n".join(deduped2))
+            if optimization_parts:
+                seen_opt2: set = set()
+                deduped_opt2 = []
+                for part in optimization_parts:
+                    for line in part.splitlines():
+                        stripped = line.strip()
+                        content = re.sub(r'^\d+\.\s*', '', stripped)
+                        if content and content not in seen_opt2:
+                            seen_opt2.add(content)
+                            deduped_opt2.append(line)
+                result_parts.append("### 脚本配置优化建议\n\n" + "\n".join(deduped_opt2))
+            return "\n\n".join(result_parts)
+
     # 已知的"标准"章节名，这些章节由专用方法处理，不在深度分析里重复
     _STANDARD_SCRIPT_SECTIONS = {
         "关键配置详细分析", "脚本调用关系", "配置优化建议",
@@ -983,18 +1094,16 @@ class ResultMergingAgent(BaseAgent):
                         called_str += f' ...(+{len(called)-3})'
                     lines.append(f"- `{s['name']}` - 被调用: {called_str}")
                 lines.append("")
-        
+
         if not ci_scripts_found:
             lines.append("未检测到 `.github/scripts/` 目录下的 CI 脚本。\n")
-        
-        lines.append("### 其他脚本目录\n")
+
+        # 其他脚本目录只输出汇总数字，不逐目录列出（避免大量噪音）
         other_dirs = [d for d in sorted_dirs if '.github/scripts' not in d.replace('\\', '/')]
-        for dir_name in other_dirs:
-            dir_scripts = scripts_by_dir[dir_name]
-            lines.append(f"- **{dir_name}/** ({len(dir_scripts)} 个脚本)")
-        
-        lines.append(f"\n**总计**: {len(scripts)} 个脚本文件")
-        
+        other_count = sum(len(scripts_by_dir[d]) for d in other_dirs)
+        if other_count:
+            lines.append(f"**其他脚本目录**: {len(other_dirs)} 个目录，共 {other_count} 个脚本文件")
+
         return '\n'.join(lines)
     
     def _generate_key_config_section(self, key_configs: List[Dict[str, str]]) -> str:
