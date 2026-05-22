@@ -218,18 +218,52 @@ def build_stage_mapping_data(
 
 def _clean_incremental_markdown(text: str) -> str:
     """清洗 Phase B 补证内容，使其适合嵌入 workflow detail 章节：
-    1. 删除"调用工具"类章节（对最终报告无意义）
+    1. 删除工具调用表格块（含其所属标题），识别方式：表头行第一/二列含"工具"
     2. 删除内部 --- 分隔符（分节由外层渲染控制）
     3. 相对降级标题：最高级降到 ####，内部层级差保持不变
+    4. 所有标题转粗体段落（避免 ##### 以上在 HTML 中不渲染的问题）
     """
-    # 1. 删除"调用工具"章节（匹配各种命名变体，删到下一个同级或更高级标题）
-    text = re.sub(
-        r'^(#{1,6})\s+(?:调用工具|调用的工具|工具调用清单|工具调用列表|调用工具列表|Tools called)[^\n]*\n'
-        r'(?:(?!\1[^#])(?!#{1,6}\s).*\n)*',
-        '',
-        text,
-        flags=re.MULTILINE,
+    lines = text.split('\n')
+
+    # 1. 找出所有工具调用表格块，标记要删除的行号范围
+    # 识别特征：表头行形如 "| 工具 | ..." 或 "| # | 工具 | ..."（第1或第2列是"工具"）
+    tool_table_header_re = re.compile(
+        r'^\|\s*(?:工具|#)\s*\|(?:.*\|\s*工具\s*\|)?.+',
     )
+    # 表格分隔行（紧跟表头的 |---|...| 行）
+    table_sep_re = re.compile(r'^\|[\s\-|]+\|$')
+
+    rows_to_delete: set = set()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        # 检查是否是工具调用表格的表头行
+        if tool_table_header_re.match(line):
+            # 确认下一行是表格分隔行（排除误判普通表格）
+            if i + 1 < len(lines) and table_sep_re.match(lines[i + 1]):
+                # 向上找最近的标题行，一并删除
+                start = i
+                j = i - 1
+                while j >= 0:
+                    prev = lines[j].strip()
+                    if not prev:  # 跳过空行
+                        j -= 1
+                        continue
+                    if re.match(r'^#{1,6}\s', prev):
+                        start = j
+                    break
+                # 向下扫描，删除整个表格（到空行或非表格行为止）
+                end = i
+                k = i
+                while k < len(lines) and (lines[k].startswith('|') or not lines[k].strip()):
+                    end = k
+                    k += 1
+                for idx in range(start, end + 1):
+                    rows_to_delete.add(idx)
+        i += 1
+
+    lines = [l for idx, l in enumerate(lines) if idx not in rows_to_delete]
+    text = '\n'.join(lines)
 
     # 2. 删除独立的 --- 分隔符行
     text = re.sub(r'^\s*---\s*$', '', text, flags=re.MULTILINE)
@@ -238,12 +272,21 @@ def _clean_incremental_markdown(text: str) -> str:
     heading_levels = [len(m.group(1)) for m in re.finditer(r'^(#{1,6})\s', text, re.MULTILINE)]
     if heading_levels:
         min_level = min(heading_levels)
-        shift = 4 - min_level  # min_level=2 → shift=2；min_level=3 → shift=1；min_level=4 → shift=0
+        shift = 4 - min_level
         if shift > 0:
             def _shift_heading(m: re.Match) -> str:
                 new_level = min(len(m.group(1)) + shift, 6)
                 return '#' * new_level + ' '
             text = re.sub(r'^(#{1,6})\s', _shift_heading, text, flags=re.MULTILINE)
+
+    # 4. 所有标题（####、#####、######）转粗体段落
+    # 去掉 # 符号，文字加粗，避免深层标题在 HTML 中字号异常或不渲染
+    text = re.sub(
+        r'^(#{1,6})\s+(.+)$',
+        lambda m: f'**{m.group(2).strip()}**',
+        text,
+        flags=re.MULTILINE,
+    )
 
     # 清理多余空行（连续超过2个空行压缩为1个）
     text = re.sub(r'\n{3,}', '\n\n', text)
