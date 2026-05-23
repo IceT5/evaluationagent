@@ -202,12 +202,24 @@ def create_main_graph(
     workflow.add_node("validate", _create_validate_node(agents["validate"], studio_mode=studio_mode))
     workflow.add_node("input", _create_node(agents["input"], studio_mode=studio_mode))
     workflow.add_node("loader", _create_node(agents["loader"], studio_mode=studio_mode))
-    # CICD 节点：function node + 输出过滤（只返回 cicd_* keys + errors，并行安全）
-    # NOTE: wrapper 子图因 InvalidUpdateError 暂不可用于并行场景（内部 {**state} 导致输出含全部 keys）
-    workflow.add_node("cicd", _create_cicd_node(agents["cicd"], studio_mode=studio_mode))
+    # CICD 节点：wrapper 子图（Studio 可展开 core 查看内部子 agent）
+    # 并行安全由 EvaluatorState 全字段 keep_last reducer 保证
+    cicd_agent = agents["cicd"]
+    cicd_orchestrator = cicd_agent._get_orchestrator()
+    cicd_subgraph = _create_cicd_subgraph(cicd_orchestrator, studio_mode=studio_mode)
+    if cicd_subgraph:
+        workflow.add_node("cicd", cicd_subgraph)
+    else:
+        workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
 
-    # AI 节点：function node + 输出过滤（只返回 ai_* keys + errors，并行安全）
-    workflow.add_node("ai", _create_ai_node(agents["ai"], studio_mode=studio_mode))
+    # AI 节点：wrapper 子图（同 CICD 模式）
+    ai_agent = agents["ai"]
+    ai_orchestrator = ai_agent._get_orchestrator()
+    ai_subgraph = _create_ai_subgraph(ai_orchestrator, studio_mode=studio_mode)
+    if ai_subgraph:
+        workflow.add_node("ai", ai_subgraph)
+    else:
+        workflow.add_node("ai", _create_ai_node(ai_agent, studio_mode=studio_mode))
 
     # Finalize 汇聚节点
     workflow.add_node("finalize", finalize_node)
