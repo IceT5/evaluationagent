@@ -103,6 +103,7 @@ class AIResultMergingAgent(BaseAgent):
             return re.sub(r"\.(md|yaml|yml|json|toml)$", "", n, flags=re.IGNORECASE).strip()
 
         item_name_map = {_norm_name(i["name"]): i["name"] for i in items}
+        item_type_map = {_norm_name(i["name"]): i.get("type", "agent") for i in items}
         item_names = set(item_name_map.keys())
 
         summary_cards = []
@@ -138,6 +139,7 @@ class AIResultMergingAgent(BaseAgent):
 
                 card = {
                     "name": original_name,
+                    "type": item_type_map.get(item_name, "agent"),
                     "responsibility": _extract_section(content, "职责") or _extract_section(content, "职责与适用范围"),
                     "boundary": _extract_section(content, "边界"),
                     "detail_markdown": _extract_section(content, "详细分析") or spec_detail,
