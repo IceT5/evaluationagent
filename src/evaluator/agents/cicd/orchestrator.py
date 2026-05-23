@@ -15,6 +15,16 @@ except ImportError:
     HAS_LANGGRAPH = False
 
 try:
+    from langsmith import traceable as _traceable
+    HAS_LANGSMITH = True
+except ImportError:
+    HAS_LANGSMITH = False
+    def _traceable(**kwargs):
+        def decorator(fn):
+            return fn
+        return decorator
+
+try:
     from evaluator.llm import LLMClient
     HAS_LLM = True
 except ImportError:
@@ -244,8 +254,8 @@ class CICDOrchestrator(BaseAgent):
             return "merge"
         return "retry"
     
-    @staticmethod
-    def _fail_finalize(state: Dict[str, Any]) -> Dict[str, Any]:
+    @_traceable(name="CICD_fail_finalize", run_type="chain", tags=["agent", "cicd_orchestrator"])
+    def _fail_finalize(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """子图失败终止节点：确保 cicd_analysis 始终被设置"""
         retry_count = state.get("cicd_retry_count", 0)
         errors = list(state.get("errors") or [])

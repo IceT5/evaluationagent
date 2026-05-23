@@ -15,7 +15,18 @@ try:
 except ImportError:
     HAS_LANGGRAPH = False
 
+try:
+    from langsmith import traceable as _traceable
+    HAS_LANGSMITH = True
+except ImportError:
+    HAS_LANGSMITH = False
+    def _traceable(**kwargs):
+        def decorator(fn):
+            return fn
+        return decorator
+
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
+from evaluator.state import EvaluatorState
 from evaluator.agents.ai.ai_data_extraction_agent import AIDataExtractionAgent
 from evaluator.agents.ai.ai_analysis_planning_agent import AIAnalysisPlanningAgent
 from evaluator.agents.ai.ai_llm_invocation_agent import AILLMInvocationAgent
@@ -48,7 +59,6 @@ class AIOrchestrator(BaseAgent):
     def __init__(self, llm: Optional[Any] = None):
         super().__init__()
         self.llm = llm
-        self._graph = None
 
         # Initialize sub-agents
         self.data_extraction = AIDataExtractionAgent()
@@ -62,24 +72,42 @@ class AIOrchestrator(BaseAgent):
         self.summary_generation = AISummaryGenerationAgent(llm=llm)
         self.report_generation = AIReportGenerationAgent()
 
+        if HAS_LANGGRAPH:
+            self.graph = self._create_graph()
+        else:
+            self.graph = None
+
+    def _wrap(self, agent):
+        """包装 Agent 以适配 LangGraph
+
+        使用 safe_run() 确保：
+        - 完整的trace支持
+        - 输入验证
+        - 错误处理
+        - 中断支持
+        """
+        def wrapper(state):
+            return agent.safe_run(state)
+        return wrapper
+
     def _create_graph(self):
         """创建 LangGraph 子图"""
         if not HAS_LANGGRAPH:
             raise ImportError("LangGraph 未安装，无法创建 AI 子图")
 
-        workflow = StateGraph(dict)
+        workflow = StateGraph(EvaluatorState)
 
         # Add nodes
-        workflow.add_node("extract", self.data_extraction.safe_run)
-        workflow.add_node("plan", self.planning.safe_run)
-        workflow.add_node("invoke", self.invocation.safe_run)
-        workflow.add_node("build_batch_input", self.batch_input_build.safe_run)
-        workflow.add_node("merge", self.merging.safe_run)
-        workflow.add_node("check", self.quality_check.safe_run)
-        workflow.add_node("retry", self.retry_handling.safe_run)
-        workflow.add_node("organize", self.stage_organization.safe_run)
-        workflow.add_node("summary", self.summary_generation.safe_run)
-        workflow.add_node("report", self.report_generation.safe_run)
+        workflow.add_node("extract", self._wrap(self.data_extraction))
+        workflow.add_node("plan", self._wrap(self.planning))
+        workflow.add_node("invoke", self._wrap(self.invocation))
+        workflow.add_node("build_batch_input", self._wrap(self.batch_input_build))
+        workflow.add_node("merge", self._wrap(self.merging))
+        workflow.add_node("check", self._wrap(self.quality_check))
+        workflow.add_node("retry", self._wrap(self.retry_handling))
+        workflow.add_node("organize", self._wrap(self.stage_organization))
+        workflow.add_node("summary", self._wrap(self.summary_generation))
+        workflow.add_node("report", self._wrap(self.report_generation))
         workflow.add_node("fail_finalize", self._fail_finalize)
 
         # Set entry point
@@ -119,12 +147,6 @@ class AIOrchestrator(BaseAgent):
         workflow.add_edge("fail_finalize", END)
 
         return workflow.compile()
-
-    @property
-    def graph(self):
-        if self._graph is None:
-            self._graph = self._create_graph()
-        return self._graph
 
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """执行 AI 分析子图"""
@@ -187,8 +209,8 @@ class AIOrchestrator(BaseAgent):
             return "invoke"
         return "fail"
 
-    @staticmethod
-    def _fail_finalize(state: Dict) -> Dict[str, Any]:
+    @_traceable(name="AI_fail_finalize", run_type="chain", tags=["agent", "ai_orchestrator"])
+    def _fail_finalize(self, state: Dict) -> Dict[str, Any]:
         """失败终止节点"""
         retry_count = state.get("ai_retry_count", 0)
         errors = list(state.get("errors") or [])

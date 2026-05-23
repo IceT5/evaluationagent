@@ -36,7 +36,6 @@ from evaluator.core.routes import (
     route_after_handler,
     finalize_node,
     route_after_finalize,
-    prepare_cicd_retry,
 )
 
 
@@ -203,23 +202,26 @@ def create_main_graph(
     workflow.add_node("validate", _create_validate_node(agents["validate"], studio_mode=studio_mode))
     workflow.add_node("input", _create_node(agents["input"], studio_mode=studio_mode))
     workflow.add_node("loader", _create_node(agents["loader"], studio_mode=studio_mode))
-    # CICD 节点：直接嵌入子图（Studio 可展开查看内部 9 个子 agent）
+    # CICD 节点：wrapper 子图（Studio 可展开 core 查看内部子 agent，finalize 保证并行安全）
     cicd_agent = agents["cicd"]
     cicd_orchestrator = cicd_agent._get_orchestrator()
-    if cicd_orchestrator and cicd_orchestrator.graph:
-        # Studio 模式：直接暴露子图，避免 xray 展开包装层时的 __root__ 并发更新冲突
-        workflow.add_node("cicd", cicd_orchestrator.graph)
+    cicd_subgraph = _create_cicd_subgraph(cicd_orchestrator, studio_mode=studio_mode)
+    if cicd_subgraph:
+        workflow.add_node("cicd", cicd_subgraph)
     else:
         workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
 
-    # AI 节点：使用专用 wrapper，内置重试准备逻辑
+    # AI 节点：wrapper 子图（同 CICD 模式）
     ai_agent = agents["ai"]
-    workflow.add_node("ai", _create_ai_node(ai_agent, studio_mode=studio_mode))
+    ai_orchestrator = ai_agent._get_orchestrator()
+    ai_subgraph = _create_ai_subgraph(ai_orchestrator, studio_mode=studio_mode)
+    if ai_subgraph:
+        workflow.add_node("ai", ai_subgraph)
+    else:
+        workflow.add_node("ai", _create_ai_node(ai_agent, studio_mode=studio_mode))
 
     # Finalize 汇聚节点
     workflow.add_node("finalize", finalize_node)
-
-    # AI retry 准备已内置到 _create_ai_node 中
 
     workflow.add_node("reviewer", _create_node(agents["reviewer"], studio_mode=studio_mode))
     workflow.add_node("report_fix_apply", _create_node(agents["report_fix_apply"], studio_mode=studio_mode))
@@ -443,159 +445,301 @@ def _create_ai_node(agent, studio_mode: bool = False):
     return node
 
 
+# ─── CICD Wrapper Sub-Graph ───
+
+
 def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
-    """CICD 预处理节点 — retry 预处理 + architecture_json_path + project_path 检查
-    
-    作为包装子图的第一个节点，在 CICD 子图执行前完成：
-    1. project_path 前置检查（缺失时设置 failed 状态，跳过子图）
-    2. retry 预处理（prepare_cicd_retry）
-    3. architecture_json_path 设置
+    """CICD 预处理节点
+
+    职责：
+    1. project_path 前置检查（缺失时设置 failed 状态，跳过 core）
+    2. Banner 打印
+    3. Reviewer 触发的外层重试预处理
+    4. cicd_retry_count 重置
+    5. architecture_json_path 设置
     """
-    from evaluator.core.routes import prepare_cicd_retry
-    
+    from evaluator.core.routes import prepare_cicd_reviewer_retry
+
     # project_path 前置检查
     project_path = state.get("project_path")
     if not project_path:
         return {
-            **state,
-            "current_step": "cicd",
             "cicd_analysis": {"status": "failed", "error": "项目路径未设置"},
             "errors": state.get("errors", []) + ["CICDAgent: 项目路径未设置"],
         }
-    
+
     print(f"\n{'='*50}")
     print("  CI/CD 架构分析 (Agent 架构)")
     print(f"{'='*50}")
-    
-    # retry 预处理
-    retry_mode = state.get("cicd_retry_mode")
-    retry_result = state.get("cicd_retry_result") or {}
-    print(f"  [CICD Node] cicd_retry_mode={retry_mode}, retry_requested={retry_result.get('requested', False)}")
-    
-    if retry_mode or retry_result.get("requested"):
-        retry_updates = prepare_cicd_retry(state)
-        print(f"  [CICD Node] prepare_cicd_retry: retry_mode={retry_updates.get('retry_mode')}, issues={len(retry_updates.get('retry_issues', []))}")
-        state = {**state, **retry_updates}
-    
+
+    # Reviewer 触发的外层重试预处理
+    updates = {}
+    cicd_review = state.get("cicd_review_result") or {}
+    if cicd_review.get("needs_retry"):
+        retry_updates = prepare_cicd_reviewer_retry(state)
+        updates.update(retry_updates)
+    else:
+        updates["cicd_retry_count"] = 0
+
     # architecture_json_path 设置
     storage_dir = state.get("storage_dir")
-    architecture_json_path = f"{storage_dir}/architecture.json" if storage_dir else None
-    
-    return {**state, "architecture_json_path": architecture_json_path}
+    updates["architecture_json_path"] = f"{storage_dir}/cicd/architecture.json" if storage_dir else None
+
+    return {**state, **updates}
 
 
 def _route_after_cicd_prep(state: EvaluatorState) -> Literal["cicd_core", "finalize"]:
-    """CICD 预处理后的路由 — project_path 缺失时跳过子图直接进入后处理"""
+    """project_path 缺失时跳过 core 直接进入 finalize"""
     if state.get("cicd_analysis", {}).get("status") == "failed":
         return "finalize"
     return "cicd_core"
 
 
 def _cicd_finalize(state: EvaluatorState) -> EvaluatorState:
-    """CICD 后处理节点 — 设置 cicd_analysis、current_step 等
-    
-    作为包装子图的最后一个节点，在 CICD 子图执行后完成：
-    1. 如果 prep 已设置 failed（project_path 缺失），直接返回
-    2. 检查 validation_result.needs_retry，设置 failed 状态触发主图重试路由
-    3. 检查 errors，设置 failed 状态
-    4. 成功时设置 cicd_analysis 完整信息
+    """CICD 后处理节点 — 选择性字段提取（不使用 **state，保证并行安全）
+
+    只返回 CICD 拥有的字段，避免并行执行时与 AI 子图产生 InvalidUpdateError。
+    字段列表与 CICDAgent.run() 保持一致。
     """
-    # 如果 prep 已设置失败状态（project_path 缺失），直接返回
+    # prep 阶段失败（project_path 缺失）
     if state.get("cicd_analysis", {}).get("status") == "failed":
-        return state
-    
+        return {
+            "cicd_analysis": state["cicd_analysis"],
+            "errors": state.get("errors", []),
+        }
+
+    # 检查重试需求
     retry_result = state.get("cicd_retry_result") or {}
     if retry_result.get("requested"):
-        if retry_result.get("retry_mode") in {"reassemble", "revalidate_only", "rerun_batch", "rerun_multi_round"}:
-            return {
-                **state,
-                "current_step": "cicd",
-                "cicd_analysis": {"status": "success", "note": "局部重试由子图或上游调用侧继续收敛"},
-            }
         retry_reason = retry_result.get("retry_reason", "未知原因")
         print(f"  [CICDAgent] 检测到需要重试: {retry_reason}")
         return {
-            **state,
-            "current_step": "cicd",
-            "cicd_analysis": {"status": "retry_requested", "error": retry_reason},
+            "cicd_analysis": {"status": "failed", "error": retry_reason},
+            "errors": state.get("errors", []),
         }
-    
+
     # 检查错误
     if state.get("errors"):
         return {
-            **state,
-            "current_step": "cicd",
             "cicd_analysis": {"status": "failed", "error": str(state.get("errors"))},
             "ci_data": state.get("ci_data"),
+            "ci_data_path": state.get("ci_data_path"),
             "workflow_count": state.get("workflow_count", 0),
+            "cicd_rounds_data": state.get("cicd_rounds_data"),
+            "cicd_assembled_data": state.get("cicd_assembled_data"),
+            "cicd_batch_outputs_data": state.get("cicd_batch_outputs_data"),
+            "architecture_json": state.get("architecture_json"),
+            "architecture_json_path": state.get("architecture_json_path"),
+            "cicd_report_md": state.get("cicd_report_md"),
+            "analysis_summary": state.get("analysis_summary"),
+            "section_assignment_result": state.get("section_assignment_result"),
+            "organized_stage_details": state.get("organized_stage_details"),
+            "report_artifacts": state.get("report_artifacts"),
+            "contract_check_result": state.get("contract_check_result"),
+            "validation_result": state.get("validation_result"),
+            "errors": state.get("errors", []),
         }
-    
+
     # 成功
     storage_dir = state.get("storage_dir")
     project_path = state.get("project_path")
     output_dir = storage_dir or project_path
-    
     workflow_count = state.get("workflow_count", 0)
     ci_data = state.get("ci_data", {})
     actions_count = len(ci_data.get("actions", []))
-    jobs_count = sum(len(wf.get("jobs", {})) for wf in ci_data.get("workflows", {}).values())
 
     print(f"\n{'='*50}")
     print("  CI/CD 分析完成!")
     print(f"{'='*50}")
 
     return {
-        **state,
-        "current_step": "cicd",
         "cicd_analysis": {
             "status": "success",
             "workflows_count": workflow_count,
-            "jobs_count": jobs_count,
             "actions_count": actions_count,
             "ci_data_path": state.get("ci_data_path"),
             "report_path": state.get("cicd_report_md"),
             "architecture_json_path": state.get("architecture_json_path"),
-            "analysis_summary_path": f"{output_dir}/analysis_summary.json",
+            "analysis_summary_path": f"{output_dir}/cicd/analysis_summary.json",
         },
+        "ci_data": ci_data,
+        "ci_data_path": state.get("ci_data_path"),
+        "workflow_count": workflow_count,
+        "cicd_rounds_data": state.get("cicd_rounds_data"),
+        "cicd_assembled_data": state.get("cicd_assembled_data"),
+        "cicd_batch_outputs_data": state.get("cicd_batch_outputs_data"),
+        "architecture_json": state.get("architecture_json"),
+        "architecture_json_path": state.get("architecture_json_path"),
+        "cicd_report_md": state.get("cicd_report_md"),
+        "analysis_summary": state.get("analysis_summary"),
+        "section_assignment_result": state.get("section_assignment_result"),
+        "organized_stage_details": state.get("organized_stage_details"),
+        "report_artifacts": state.get("report_artifacts"),
+        "contract_check_result": state.get("contract_check_result"),
+        "validation_result": state.get("validation_result"),
+        "errors": state.get("errors", []),
     }
 
 
-def _create_cicd_subgraph(cicd_orchestrator):
+def _create_cicd_subgraph(cicd_orchestrator, studio_mode: bool = False):
     """创建 CICD 包装子图 — Studio 可展开查看内部节点
-    
+
     结构：prep → cicd_core → finalize
-    
-    - prep:      重试预处理 + architecture_json_path + project_path 检查
-    - cicd_core: 原始 CICD 子图（9 个子 agent，Studio 可进一步展开）
-    - finalize:  后处理（cicd_analysis、current_step、needs_retry 检查）
-    
-    关键：cicd_core 是直接嵌入的编译后子图（add_node("cicd_core", compiled_graph)），
-    LangGraph Studio 可以静态发现并展开显示其内部 9 个子 agent 节点。
-    这与之前的 _create_cicd_subgraph_node（wrapper 函数）不同 — 
-    wrapper 函数对 Studio 是不透明的，而编译后的图是可展开的。
+
+    - prep:      project_path 检查 + 重试预处理 + architecture_json_path
+    - cicd_core: 直接嵌入的编译后子图（Studio 可展开内部子 agent）
+    - finalize:  选择性字段提取（保证并行安全）
     """
-    try:
-        from langgraph.graph import StateGraph as SG, END as E
-    except ImportError:
+    if not HAS_LANGGRAPH:
         return None
-    
+    if not cicd_orchestrator or not cicd_orchestrator.graph:
+        return None
+
+    from langgraph.graph import StateGraph as SG, END as E
+
     wrapper = SG(EvaluatorState)
-    
     wrapper.add_node("prep", _cicd_prep)
     wrapper.add_node("finalize", _cicd_finalize)
-    wrapper.add_node("cicd_core", cicd_orchestrator.graph)  # 直接嵌入编译后的子图！Studio 可展开
-    
-    # prep 后条件路由：project_path 缺失时跳过 cicd_core，直接进入 finalize
+    wrapper.add_node("cicd_core", cicd_orchestrator.graph)
+
+    wrapper.set_entry_point("prep")
     wrapper.add_conditional_edges(
         "prep",
         _route_after_cicd_prep,
-        {"cicd_core": "cicd_core", "finalize": "finalize"}
+        {"cicd_core": "cicd_core", "finalize": "finalize"},
     )
-    
     wrapper.add_edge("cicd_core", "finalize")
     wrapper.add_edge("finalize", E)
+
+    return wrapper.compile()
+
+
+# ─── AI Wrapper Sub-Graph ───
+
+
+def _ai_prep(state: EvaluatorState) -> EvaluatorState:
+    """AI 预处理节点
+
+    职责：
+    1. run_ai=False 检查 → 跳过 core
+    2. project_path 前置检查
+    3. Banner 打印
+    4. Reviewer 触发的外层重试预处理
+    5. ai_retry_count 重置
+    """
+    # run_ai 检查
+    if not state.get("run_ai", True):
+        return {"ai_strategy": "skip"}
+
+    # project_path 前置检查
+    project_path = state.get("project_path")
+    if not project_path:
+        return {"errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"]}
+
+    print(f"\n{'='*50}")
+    print("  AI 工程化分析 (Agent 架构)")
+    print(f"{'='*50}")
+
+    # Reviewer 触发的外层重试预处理（内联 prepare_ai_retry 逻辑）
+    updates = {}
+    ai_review = state.get("ai_review_result") or {}
+    if ai_review.get("needs_retry"):
+        retry_count = state.get("ai_reviewer_retry_count", 0)
+        quotas = [10, 7, 5]
+        next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
+        issues = [
+            i.get("message", str(i))
+            for i in ai_review.get("issues", [])
+            if i.get("severity") != "warning"
+        ]
+        updates["ai_reviewer_retry_count"] = retry_count + 1
+        updates["ai_retry_hint"] = {
+            "previous_issues": issues[:5],
+            "previous_warnings": [],
+            "attempt": retry_count + 1,
+        }
+        updates["ai_tool_quota_per_item"] = next_quota
+
+    updates["ai_retry_count"] = 0
+    return {**state, **updates}
+
+
+def _route_after_ai_prep(state: EvaluatorState) -> Literal["ai_core", "finalize"]:
+    """run_ai=False 或 project_path 缺失时跳过 core"""
+    if state.get("ai_strategy") == "skip":
+        return "finalize"
+    # project_path 缺失时 state 中有 errors 但没有明确标记，检查 ai_strategy
+    if not state.get("run_ai", True):
+        return "finalize"
+    return "ai_core"
+
+
+def _ai_finalize(state: EvaluatorState) -> EvaluatorState:
+    """AI 后处理节点 — 选择性字段提取（不使用 **state，保证并行安全）
+
+    只返回 AI 拥有的字段，字段列表与 AIAgent.run() 保持一致。
+    """
+    result_errors = state.get("errors", [])
+    report_md = state.get("ai_report_md")
+
+    print(f"\n{'='*50}")
+    if report_md:
+        print(f"  AI 工程化分析完成! ({state.get('ai_item_count', 0)} items)")
+    else:
+        print(f"  AI 工程化分析未产出报告")
+    print(f"{'='*50}")
+
+    return {
+        "ai_data": state.get("ai_data"),
+        "ai_data_path": state.get("ai_data_path"),
+        "ai_item_count": state.get("ai_item_count", 0),
+        "ai_strategy": state.get("ai_strategy"),
+        "ai_rounds_data": state.get("ai_rounds_data"),
+        "ai_assembled_data": state.get("ai_assembled_data"),
+        "ai_batch_outputs_data": state.get("ai_batch_outputs_data"),
+        "ai_item_summary_cards": state.get("ai_item_summary_cards"),
+        "ai_domain_mapping_data": state.get("ai_domain_mapping_data"),
+        "ai_organized_domain_details": state.get("ai_organized_domain_details"),
+        "ai_structural_features": state.get("ai_structural_features"),
+        "ai_quality_check_result": state.get("ai_quality_check_result"),
+        "ai_report_md": report_md,
+        "ai_analysis_summary": state.get("ai_analysis_summary"),
+        "ai_retry_count": state.get("ai_retry_count", 0),
+        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
+        "errors": result_errors,
+    }
+
+
+def _create_ai_subgraph(ai_orchestrator, studio_mode: bool = False):
+    """创建 AI 包装子图 — Studio 可展开查看内部节点
+
+    结构：prep → ai_core → finalize
+
+    - prep:      run_ai/project_path 检查 + 重试预处理
+    - ai_core:   直接嵌入的编译后子图（Studio 可展开内部子 agent）
+    - finalize:  选择性字段提取（保证并行安全）
+    """
+    if not HAS_LANGGRAPH:
+        return None
+    if not ai_orchestrator or not ai_orchestrator.graph:
+        return None
+
+    from langgraph.graph import StateGraph as SG, END as E
+
+    wrapper = SG(EvaluatorState)
+    wrapper.add_node("prep", _ai_prep)
+    wrapper.add_node("finalize", _ai_finalize)
+    wrapper.add_node("ai_core", ai_orchestrator.graph)
+
     wrapper.set_entry_point("prep")
-    
+    wrapper.add_conditional_edges(
+        "prep",
+        _route_after_ai_prep,
+        {"ai_core": "ai_core", "finalize": "finalize"},
+    )
+    wrapper.add_edge("ai_core", "finalize")
+    wrapper.add_edge("finalize", E)
+
     return wrapper.compile()
 
 
