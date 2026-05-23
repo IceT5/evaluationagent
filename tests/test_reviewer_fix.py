@@ -153,9 +153,11 @@ class TestBuildIssueSignature:
 # ── route_after_reviewer ──────────────────────────────────────────────────────
 
 class TestRouteAfterReviewer:
-    def _route(self, decision):
+    def _route(self, decision, extra_state=None):
         from evaluator.core.routes import route_after_reviewer
         state = {"review_result": {"decision": decision}}
+        if extra_state:
+            state.update(extra_state)
         return route_after_reviewer(state)
 
     def test_pass_goes_reporter(self):
@@ -165,10 +167,16 @@ class TestRouteAfterReviewer:
         assert self._route("fix") == "report_fix_apply"
 
     def test_retry_goes_cicd(self):
-        assert self._route("retry") == "cicd"
+        assert self._route("retry", {"cicd_review_result": {"needs_retry": True}}) == "cicd"
 
-    def test_unknown_goes_orchestrator(self):
-        assert self._route("unknown") == "orchestrator"
+    def test_retry_goes_ai(self):
+        assert self._route("retry", {"ai_review_result": {"needs_retry": True}}) == "ai"
+
+    def test_retry_without_review_result_goes_reporter(self):
+        assert self._route("retry") == "reporter"
+
+    def test_unknown_goes_reporter(self):
+        assert self._route("unknown") == "reporter"
 
 
 # ── route_after_report_fix ────────────────────────────────────────────────────
