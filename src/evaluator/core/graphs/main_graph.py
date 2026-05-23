@@ -202,23 +202,12 @@ def create_main_graph(
     workflow.add_node("validate", _create_validate_node(agents["validate"], studio_mode=studio_mode))
     workflow.add_node("input", _create_node(agents["input"], studio_mode=studio_mode))
     workflow.add_node("loader", _create_node(agents["loader"], studio_mode=studio_mode))
-    # CICD 节点：wrapper 子图（Studio 可展开 core 查看内部子 agent，finalize 保证并行安全）
-    cicd_agent = agents["cicd"]
-    cicd_orchestrator = cicd_agent._get_orchestrator()
-    cicd_subgraph = _create_cicd_subgraph(cicd_orchestrator, studio_mode=studio_mode)
-    if cicd_subgraph:
-        workflow.add_node("cicd", cicd_subgraph)
-    else:
-        workflow.add_node("cicd", _create_cicd_node(cicd_agent, studio_mode=studio_mode))
+    # CICD 节点：function node + 输出过滤（只返回 cicd_* keys + errors，并行安全）
+    # NOTE: wrapper 子图因 InvalidUpdateError 暂不可用于并行场景（内部 {**state} 导致输出含全部 keys）
+    workflow.add_node("cicd", _create_cicd_node(agents["cicd"], studio_mode=studio_mode))
 
-    # AI 节点：wrapper 子图（同 CICD 模式）
-    ai_agent = agents["ai"]
-    ai_orchestrator = ai_agent._get_orchestrator()
-    ai_subgraph = _create_ai_subgraph(ai_orchestrator, studio_mode=studio_mode)
-    if ai_subgraph:
-        workflow.add_node("ai", ai_subgraph)
-    else:
-        workflow.add_node("ai", _create_ai_node(ai_agent, studio_mode=studio_mode))
+    # AI 节点：function node + 输出过滤（只返回 ai_* keys + errors，并行安全）
+    workflow.add_node("ai", _create_ai_node(agents["ai"], studio_mode=studio_mode))
 
     # Finalize 汇聚节点
     workflow.add_node("finalize", finalize_node)
@@ -411,7 +400,11 @@ def _create_validate_node(agent, studio_mode: bool = False):
 
 
 def _create_cicd_node(agent, studio_mode: bool = False):
-    """创建 CICDAgent 节点"""
+    """创建 CICDAgent 节点 — 输出过滤保证并行安全
+
+    只返回 CICD 拥有的字段 + errors（reducer），避免并行执行时
+    与 AI 节点产生 InvalidUpdateError。
+    """
     def node(state: EvaluatorState) -> EvaluatorState:
         from evaluator.core.routes import prepare_cicd_reviewer_retry
         state = _ensure_interactive_mode(state, studio_mode=studio_mode)
@@ -424,12 +417,60 @@ def _create_cicd_node(agent, studio_mode: bool = False):
             state = {**state, "cicd_retry_count": 0}
 
         result = agent.safe_run(state)
-        return result
+
+        # 过滤输出：只返回 CICD 拥有的字段
+        return _select_cicd_output(result)
     return node
 
 
+def _select_cicd_output(state: EvaluatorState) -> Dict[str, Any]:
+    """从 state 中提取 CICD 拥有的字段（字段列表与 _cicd_finalize_impl 一致）"""
+    storage_dir = state.get("storage_dir")
+    project_path = state.get("project_path")
+    output_dir = storage_dir or project_path
+    ci_data = state.get("ci_data") or {}
+    workflow_count = state.get("workflow_count", 0)
+    cicd_analysis = state.get("cicd_analysis") or {}
+
+    # 判断成功/失败
+    if cicd_analysis.get("status") != "failed" and not state.get("errors"):
+        cicd_analysis = {
+            "status": "success",
+            "workflows_count": workflow_count,
+            "actions_count": len(ci_data.get("actions", [])),
+            "ci_data_path": state.get("ci_data_path"),
+            "report_path": state.get("cicd_report_md"),
+            "architecture_json_path": f"{output_dir}/cicd/architecture.json" if output_dir else None,
+        }
+
+    return {
+        "cicd_analysis": cicd_analysis,
+        "ci_data": ci_data,
+        "ci_data_path": state.get("ci_data_path"),
+        "workflow_count": workflow_count,
+        "actions_count": len(ci_data.get("actions", [])),
+        "cicd_rounds_data": state.get("cicd_rounds_data"),
+        "cicd_assembled_data": state.get("cicd_assembled_data"),
+        "cicd_batch_outputs_data": state.get("cicd_batch_outputs_data"),
+        "architecture_json": state.get("architecture_json"),
+        "architecture_json_path": state.get("architecture_json_path"),
+        "cicd_report_md": state.get("cicd_report_md"),
+        "analysis_summary": state.get("analysis_summary"),
+        "section_assignment_result": state.get("section_assignment_result"),
+        "organized_stage_details": state.get("organized_stage_details"),
+        "report_artifacts": state.get("report_artifacts"),
+        "contract_check_result": state.get("contract_check_result"),
+        "validation_result": state.get("validation_result"),
+        "errors": state.get("errors", []),
+    }
+
+
 def _create_ai_node(agent, studio_mode: bool = False):
-    """创建 AIAgent 节点 — 内置重试准备逻辑（镜像 _create_cicd_node）"""
+    """创建 AIAgent 节点 — 输出过滤保证并行安全
+
+    只返回 AI 拥有的字段 + errors（reducer），避免并行执行时
+    与 CICD 节点产生 InvalidUpdateError。
+    """
     def node(state: EvaluatorState) -> EvaluatorState:
         from evaluator.core.routes import prepare_ai_retry
         state = _ensure_interactive_mode(state, studio_mode=studio_mode)
@@ -441,8 +482,33 @@ def _create_ai_node(agent, studio_mode: bool = False):
 
         state = {**state, "ai_retry_count": 0}
         result = agent.safe_run(state)
-        return result
+
+        # 过滤输出：只返回 AI 拥有的字段
+        return _select_ai_output(result)
     return node
+
+
+def _select_ai_output(state: EvaluatorState) -> Dict[str, Any]:
+    """从 state 中提取 AI 拥有的字段（字段列表与 _ai_finalize_impl 一致）"""
+    return {
+        "ai_data": state.get("ai_data"),
+        "ai_data_path": state.get("ai_data_path"),
+        "ai_item_count": state.get("ai_item_count", 0),
+        "ai_strategy": state.get("ai_strategy"),
+        "ai_rounds_data": state.get("ai_rounds_data"),
+        "ai_assembled_data": state.get("ai_assembled_data"),
+        "ai_batch_outputs_data": state.get("ai_batch_outputs_data"),
+        "ai_item_summary_cards": state.get("ai_item_summary_cards"),
+        "ai_domain_mapping_data": state.get("ai_domain_mapping_data"),
+        "ai_organized_domain_details": state.get("ai_organized_domain_details"),
+        "ai_structural_features": state.get("ai_structural_features"),
+        "ai_quality_check_result": state.get("ai_quality_check_result"),
+        "ai_report_md": state.get("ai_report_md"),
+        "ai_analysis_summary": state.get("ai_analysis_summary"),
+        "ai_retry_count": state.get("ai_retry_count", 0),
+        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
+        "errors": state.get("errors", []),
+    }
 
 
 # ─── CICD Wrapper Sub-Graph ───
