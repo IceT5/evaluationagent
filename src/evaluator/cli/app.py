@@ -688,7 +688,14 @@ class CommandHandler:
         current_input = initial_state
         
         while True:
-            result = graph.invoke(current_input, config=config)
+            try:
+                result = graph.invoke(current_input, config=config)
+            except Exception as e:
+                import traceback
+                self.output_func(f"\n[ERROR] graph.invoke 异常: {type(e).__name__}: {e}")
+                traceback.print_exc()
+                # 返回含错误的伪结果，避免 CLI 崩溃
+                return {**initial_state, "errors": initial_state.get("errors", []) + [f"GraphInvoke: {type(e).__name__}: {e}"]}
             
             # 检测 interrupt
             interrupts = result.get("__interrupt__", []) if isinstance(result, dict) else []

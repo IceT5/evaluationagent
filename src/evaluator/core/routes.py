@@ -487,40 +487,52 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
 
     轻量汇总，不做 LLM 调用或复杂计算。
     """
-    cicd_analysis = state.get("cicd_analysis") or {}
-    ai_summary = state.get("ai_analysis_summary") or {}
+    try:
+        cicd_analysis = state.get("cicd_analysis") or {}
+        ai_summary = state.get("ai_analysis_summary") or {}
 
-    cicd_success = state.get("cicd_report_md") is not None
-    ai_success = state.get("ai_report_md") is not None
+        cicd_success = state.get("cicd_report_md") is not None
+        ai_success = state.get("ai_report_md") is not None
 
-    cicd_completed = cicd_success or cicd_analysis.get("status") in ["no_cicd", "failed"]
-    ai_completed = ai_success or state.get("ai_item_count", 0) == 0 or ai_summary.get("status") == "failed"
+        cicd_completed = cicd_success or cicd_analysis.get("status") in ["no_cicd", "failed"]
+        ai_completed = ai_success or state.get("ai_item_count", 0) == 0 or ai_summary.get("status") == "failed"
 
-    if cicd_success and ai_success:
-        analysis_type = "both"
-    elif ai_success:
-        analysis_type = "ai"
-    else:
-        analysis_type = "cicd"
+        if cicd_success and ai_success:
+            analysis_type = "both"
+        elif ai_success:
+            analysis_type = "ai"
+        else:
+            analysis_type = "cicd"
 
-    return {
-        "analysis_type": analysis_type,
-        "overall_status": {
-            "cicd": {
-                "run": state.get("run_cicd", True),
-                "completed": cicd_completed,
-                "success": cicd_success,
-                "retry_count": state.get("cicd_retry_count", 0),
+        return {
+            "analysis_type": analysis_type,
+            "overall_status": {
+                "cicd": {
+                    "run": state.get("run_cicd", True),
+                    "completed": cicd_completed,
+                    "success": cicd_success,
+                    "retry_count": state.get("cicd_retry_count", 0),
+                },
+                "ai": {
+                    "run": state.get("run_ai", True),
+                    "completed": ai_completed,
+                    "success": ai_success,
+                    "retry_count": state.get("ai_retry_count", 0),
+                },
+                "any_completed": cicd_completed or ai_completed,
             },
-            "ai": {
-                "run": state.get("run_ai", True),
-                "completed": ai_completed,
-                "success": ai_success,
-                "retry_count": state.get("ai_retry_count", 0),
+        }
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "errors": state.get("errors", []) + [f"FinalizeNode: {type(e).__name__}: {e}"],
+            "overall_status": {
+                "cicd": {"run": True, "completed": False, "success": False, "retry_count": 0},
+                "ai": {"run": True, "completed": False, "success": False, "retry_count": 0},
+                "any_completed": False,
             },
-            "any_completed": cicd_completed or ai_completed,
-        },
-    }
+        }
 
 
 @traceable(name="route_after_finalize", run_type="chain", tags=['router', 'finalize'])

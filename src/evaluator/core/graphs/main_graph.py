@@ -458,34 +458,42 @@ def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
     4. cicd_retry_count 重置
     5. architecture_json_path 设置
     """
-    from evaluator.core.routes import prepare_cicd_reviewer_retry
+    try:
+        from evaluator.core.routes import prepare_cicd_reviewer_retry
 
-    # project_path 前置检查
-    project_path = state.get("project_path")
-    if not project_path:
+        # project_path 前置检查
+        project_path = state.get("project_path")
+        if not project_path:
+            return {
+                "cicd_analysis": {"status": "failed", "error": "项目路径未设置"},
+                "errors": state.get("errors", []) + ["CICDAgent: 项目路径未设置"],
+            }
+
+        print(f"\n{'='*50}")
+        print("  CI/CD 架构分析 (Agent 架构)")
+        print(f"{'='*50}")
+
+        # Reviewer 触发的外层重试预处理
+        updates = {}
+        cicd_review = state.get("cicd_review_result") or {}
+        if cicd_review.get("needs_retry"):
+            retry_updates = prepare_cicd_reviewer_retry(state)
+            updates.update(retry_updates)
+        else:
+            updates["cicd_retry_count"] = 0
+
+        # architecture_json_path 设置
+        storage_dir = state.get("storage_dir")
+        updates["architecture_json_path"] = f"{storage_dir}/cicd/architecture.json" if storage_dir else None
+
+        return updates
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
         return {
-            "cicd_analysis": {"status": "failed", "error": "项目路径未设置"},
-            "errors": state.get("errors", []) + ["CICDAgent: 项目路径未设置"],
+            "cicd_analysis": {"status": "failed", "error": str(e)},
+            "errors": state.get("errors", []) + [f"CICDPrep: {type(e).__name__}: {e}"],
         }
-
-    print(f"\n{'='*50}")
-    print("  CI/CD 架构分析 (Agent 架构)")
-    print(f"{'='*50}")
-
-    # Reviewer 触发的外层重试预处理
-    updates = {}
-    cicd_review = state.get("cicd_review_result") or {}
-    if cicd_review.get("needs_retry"):
-        retry_updates = prepare_cicd_reviewer_retry(state)
-        updates.update(retry_updates)
-    else:
-        updates["cicd_retry_count"] = 0
-
-    # architecture_json_path 设置
-    storage_dir = state.get("storage_dir")
-    updates["architecture_json_path"] = f"{storage_dir}/cicd/architecture.json" if storage_dir else None
-
-    return {**state, **updates}
 
 
 def _route_after_cicd_prep(state: EvaluatorState) -> Literal["cicd_core", "finalize"]:
@@ -501,6 +509,18 @@ def _cicd_finalize(state: EvaluatorState) -> EvaluatorState:
     只返回 CICD 拥有的字段，避免并行执行时与 AI 子图产生 InvalidUpdateError。
     字段列表与 CICDAgent.run() 保持一致。
     """
+    try:
+        return _cicd_finalize_impl(state)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "cicd_analysis": {"status": "failed", "error": str(e)},
+            "errors": state.get("errors", []) + [f"CICDFinalize: {type(e).__name__}: {e}"],
+        }
+
+
+def _cicd_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     # prep 阶段失败（project_path 缺失）
     if state.get("cicd_analysis", {}).get("status") == "failed":
         return {
@@ -627,41 +647,48 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
     4. Reviewer 触发的外层重试预处理
     5. ai_retry_count 重置
     """
-    # run_ai 检查
-    if not state.get("run_ai", True):
-        return {"ai_strategy": "skip"}
+    try:
+        # run_ai 检查
+        if not state.get("run_ai", True):
+            return {"ai_strategy": "skip"}
 
-    # project_path 前置检查
-    project_path = state.get("project_path")
-    if not project_path:
-        return {"errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"]}
+        # project_path 前置检查
+        project_path = state.get("project_path")
+        if not project_path:
+            return {"errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"]}
 
-    print(f"\n{'='*50}")
-    print("  AI 工程化分析 (Agent 架构)")
-    print(f"{'='*50}")
+        print(f"\n{'='*50}")
+        print("  AI 工程化分析 (Agent 架构)")
+        print(f"{'='*50}")
 
-    # Reviewer 触发的外层重试预处理（内联 prepare_ai_retry 逻辑）
-    updates = {}
-    ai_review = state.get("ai_review_result") or {}
-    if ai_review.get("needs_retry"):
-        retry_count = state.get("ai_reviewer_retry_count", 0)
-        quotas = [10, 7, 5]
-        next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
-        issues = [
-            i.get("message", str(i))
-            for i in ai_review.get("issues", [])
-            if i.get("severity") != "warning"
-        ]
-        updates["ai_reviewer_retry_count"] = retry_count + 1
-        updates["ai_retry_hint"] = {
-            "previous_issues": issues[:5],
-            "previous_warnings": [],
-            "attempt": retry_count + 1,
+        # Reviewer 触发的外层重试预处理（内联 prepare_ai_retry 逻辑）
+        updates = {}
+        ai_review = state.get("ai_review_result") or {}
+        if ai_review.get("needs_retry"):
+            retry_count = state.get("ai_reviewer_retry_count", 0)
+            quotas = [10, 7, 5]
+            next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
+            issues = [
+                i.get("message", str(i))
+                for i in ai_review.get("issues", [])
+                if i.get("severity") != "warning"
+            ]
+            updates["ai_reviewer_retry_count"] = retry_count + 1
+            updates["ai_retry_hint"] = {
+                "previous_issues": issues[:5],
+                "previous_warnings": [],
+                "attempt": retry_count + 1,
+            }
+            updates["ai_tool_quota_per_item"] = next_quota
+
+        updates["ai_retry_count"] = 0
+        return updates
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "errors": state.get("errors", []) + [f"AIPrep: {type(e).__name__}: {e}"],
         }
-        updates["ai_tool_quota_per_item"] = next_quota
-
-    updates["ai_retry_count"] = 0
-    return {**state, **updates}
 
 
 def _route_after_ai_prep(state: EvaluatorState) -> Literal["ai_core", "finalize"]:
@@ -679,6 +706,17 @@ def _ai_finalize(state: EvaluatorState) -> EvaluatorState:
 
     只返回 AI 拥有的字段，字段列表与 AIAgent.run() 保持一致。
     """
+    try:
+        return _ai_finalize_impl(state)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return {
+            "errors": state.get("errors", []) + [f"AIFinalize: {type(e).__name__}: {e}"],
+        }
+
+
+def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     result_errors = state.get("errors", [])
     report_md = state.get("ai_report_md")
 
@@ -715,6 +753,7 @@ def _ai_finalize(state: EvaluatorState) -> EvaluatorState:
         "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": result_errors,
     }
+
 
 
 def _create_ai_subgraph(ai_orchestrator, studio_mode: bool = False):
