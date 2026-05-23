@@ -687,6 +687,13 @@ def _ai_finalize(state: EvaluatorState) -> EvaluatorState:
         print(f"  AI 工程化分析完成! ({state.get('ai_item_count', 0)} items)")
     else:
         print(f"  AI 工程化分析未产出报告")
+        if result_errors:
+            # 显示所有不重复的错误（reducer 可能导致翻倍）
+            seen = set()
+            for err in result_errors:
+                if err not in seen:
+                    seen.add(err)
+                    print(f"    [ERROR] {err}")
     print(f"{'='*50}")
 
     return {

@@ -99,6 +99,7 @@ class EvaluatorState(TypedDict, total=False):
     cicd_analysis: Optional[Dict]
     validation_result: Optional[Dict]
     contract_check_result: Optional[Dict]
+    multi_round_check_result: Optional[Dict]
     cicd_report_md: Optional[str]
     report_html: Optional[str]
     architecture_json: Optional[Dict]
@@ -204,6 +205,8 @@ class EvaluatorState(TypedDict, total=False):
     ai_main_rounds: List[str]
     ai_main_system_prompt: str
     ai_batch_files: List[str]
+    ai_batch_inputs: Optional[List[Dict[str, Any]]]
+    ai_prompts: Optional[List[str]]
     ai_prompt_strategy: str
     ai_llm_responses: List[Dict[str, Any]]
     ai_rounds_data: Optional[Dict[str, Any]]
