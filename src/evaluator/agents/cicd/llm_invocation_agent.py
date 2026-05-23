@@ -882,9 +882,11 @@ class LLMInvocationAgent(BaseAgent):
             "scripts_section_markdown": "",
             "key_config_markdown": "",
             "key_config_detailed_analysis": "",
-            "key_config_table_groups": [],   # list of {"header": str, "rows": list[str]}
-            "key_config_subsections_list": [],  # list of subsection blocks (str)
+            "key_config_table_groups": [],
+            "key_config_subsections_list": [],
             "key_config_entries": [],
+            "call_relation_subsections": [],   # 各批次脚本调用关系，供 StageOrganizationAgent Tool Use 使用
+            "optimization_subsections": [],    # 各批次配置优化建议，供 StageOrganizationAgent Tool Use 使用
             "diagnostics": [],
         }
 
@@ -949,23 +951,37 @@ class LLMInvocationAgent(BaseAgent):
         if not script_analysis_data["key_config_markdown"]:
             script_analysis_data["key_config_markdown"] = "### 关键配置\n\n未识别到关键配置。\n"
 
-        # 重建 key_config_detailed_analysis：按表头分组的主表格 + 各批次子节
+        # 重建 key_config_detailed_analysis：只保留主表格
+        # 脚本调用关系和优化建议单独存储，供 StageOrganizationAgent Tool Use 使用
         detailed_parts = ["## 关键配置详细分析"]
+        call_relation_subsections = []
+        optimization_subsections = []
+
         for group in script_analysis_data["key_config_table_groups"]:
             header = group["header"]
             rows = group["rows"]
-            # 生成分隔行（与表头列数一致）
             col_count = header.count('|') - 1
             separator = '|' + '|'.join(['------'] * col_count) + '|'
             detailed_parts.append(header)
             detailed_parts.append(separator)
             detailed_parts.extend(rows)
             detailed_parts.append("")
+
         for subsection in script_analysis_data["key_config_subsections_list"]:
-            detailed_parts.append(subsection)
-            detailed_parts.append("")
+            first_line = subsection.split('\n')[0] if subsection else ''
+            if any(kw in first_line for kw in ['脚本调用关系', '配置优化建议', '脚本配置优化建议']):
+                if '调用关系' in first_line:
+                    call_relation_subsections.append(subsection)
+                else:
+                    optimization_subsections.append(subsection)
+            else:
+                detailed_parts.append(subsection)
+                detailed_parts.append("")
+
         rebuilt = "\n".join(detailed_parts).strip()
         script_analysis_data["key_config_detailed_analysis"] = rebuilt if len(detailed_parts) > 1 else ""
+        script_analysis_data["call_relation_subsections"] = call_relation_subsections
+        script_analysis_data["optimization_subsections"] = optimization_subsections
 
 
         architecture_json = parsed_main_data.get("architecture_json") or {}

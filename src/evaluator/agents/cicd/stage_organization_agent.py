@@ -24,6 +24,10 @@ class StageOrganizationAgent(BaseAgent):
     - merged_response: 组织后的响应
     """
     
+    def __init__(self, llm=None):
+        super().__init__()
+        self.llm = llm
+
     @classmethod
     def describe(cls) -> AgentMeta:
         return AgentMeta(
@@ -201,13 +205,16 @@ class StageOrganizationAgent(BaseAgent):
         }
 
     def _resolve_scripts_section(self, state: Dict[str, Any], script_analysis_data: Dict[str, Any]) -> str:
-        """获取脚本目录索引内容，LLM 输出为空时回退到从 ci_data 生成，并追加关键配置详细分析"""
+        """获取脚本目录索引内容，并用 LLM Tool Use 精简关键配置详细分析。
+
+        有 LLM 时：Tool Use 模式，LLM 按需读取条目，智能筛选去重后输出。
+        无 LLM 时：回退到原有逻辑，直接拼接。
+        """
         scripts_section = script_analysis_data.get("scripts_section_markdown", "")
         key_config_detailed = script_analysis_data.get("key_config_detailed_analysis", "")
         _placeholder = "未检测到独立脚本文件"
 
         if not scripts_section or _placeholder in scripts_section:
-            # 回退：从 ci_data_path 直接生成目录列表
             ci_data_path = state.get("ci_data_path", "")
             if ci_data_path:
                 try:
@@ -221,10 +228,146 @@ class StageOrganizationAgent(BaseAgent):
                 except Exception:
                     pass
 
-        # 追加脚本分析批次的关键配置详细分析（如果有）
+        consolidated = self._consolidate_scripts_with_llm(state, script_analysis_data)
+
+        if scripts_section and consolidated:
+            return scripts_section.rstrip() + "\n\n" + consolidated
+        if consolidated:
+            return consolidated
         if key_config_detailed and scripts_section:
             return scripts_section.rstrip() + "\n\n" + key_config_detailed
         return scripts_section or ""
+
+    def _consolidate_scripts_with_llm(
+        self,
+        state: Dict[str, Any],
+        script_analysis_data: Dict[str, Any],
+    ) -> str:
+        """用 LLM Tool Use 精简关键配置详细分析章节。
+
+        无 LLM 时回退：直接拼接关键配置表格 + 脚本调用关系 + 优化建议。
+        """
+        key_config_detailed = script_analysis_data.get("key_config_detailed_analysis", "")
+        call_relation_subsections = script_analysis_data.get("call_relation_subsections", [])
+        optimization_subsections = script_analysis_data.get("optimization_subsections", [])
+        workflow_details_data = state.get("workflow_details_data") or {}
+
+        # 解析关键配置表格为结构化条目列表
+        config_entries = self._parse_config_entries(key_config_detailed)
+
+        total_entries = len(config_entries)
+        total_batches = max(len(call_relation_subsections), len(optimization_subsections))
+
+        if not self.llm:
+            # 无 LLM：直接拼接
+            parts = []
+            if key_config_detailed:
+                parts.append(key_config_detailed)
+            if call_relation_subsections:
+                parts.append("### 脚本调用关系\n\n" + "\n\n".join(call_relation_subsections))
+            if optimization_subsections:
+                parts.append("### 配置优化建议\n\n" + "\n\n".join(optimization_subsections))
+            return "\n\n".join(parts)
+
+        if not config_entries and not call_relation_subsections and not optimization_subsections:
+            return key_config_detailed
+
+        try:
+            from evaluator.skills.ci_analyzer.cicd_scripts_tools import CICDScriptsToolkit
+
+            toolkit = CICDScriptsToolkit(
+                workflow_details_data=workflow_details_data,
+                config_entries=config_entries,
+                call_relation_subsections=call_relation_subsections,
+                optimization_subsections=optimization_subsections,
+            )
+            tools = toolkit.get_tools()
+
+            system_prompt = (
+                "你是一个 CI/CD 架构报告整理专家。"
+                "你的任务是整理[关键配置详细分析]章节，使其简洁、无重复、有价值。\n\n"
+                "工作流程（必须按序执行）：\n"
+                "1. 调用 get_analyzed_scripts()，了解哪些脚本已在前文深度分析过\n"
+                "2. 分批调用 read_key_config_entries()，读取所有配置条目，判断哪些值得保留\n"
+                "3. 调用所有批次的 read_call_relations()，合并去重\n"
+                "4. 调用所有批次的 read_optimizations()，合并去重\n"
+                "5. 输出整理后的内容\n\n"
+                "筛选关键配置表格的判断原则：\n"
+                "- 删除：已在前文分析过的脚本（get_analyzed_scripts 返回的列表）\n"
+                "- 删除：通用工具库（utils.py、__init__.py、conftest.py）\n"
+                "- 删除：纯文档文件（README.md）\n"
+                "- 保留：核心配置文件（.json、.yaml、.toml、.ini）\n"
+                "- 保留：Jenkins/Groovy 流水线脚本\n"
+                "- 保留：关键的构建/部署/发布脚本\n"
+                "- 自行判断：测试文件——如果展示了独特的测试策略、复杂的配置矩阵、"
+                "关键的集成测试入口，则保留；如果只是普通的单元测试，则省略\n"
+                "- 最多保留 30 条，按重要性排序\n\n"
+                "合并脚本调用关系：去掉重复的调用路径，按层级组织\n"
+                "合并配置优化建议：去掉内容相同的建议，重新编号，最多保留 15 条"
+            )
+
+            prompt = (
+                f"# 关键配置详细分析整理任务\n\n"
+                f"## 数据概况\n"
+                f"- 关键配置表格：共 {total_entries} 条条目\n"
+                f"- 脚本调用关系：共 {len(call_relation_subsections)} 个批次\n"
+                f"- 配置优化建议：共 {len(optimization_subsections)} 个批次\n\n"
+                "请按工作流程整理，输出一份简洁的[关键配置详细分析]。\n\n"
+                "## 输出格式（严格遵守）\n\n"
+                "| 配置文件 | 作用 | 规模 |\n"
+                "|------|------|------|\n"
+                "...（表格内容）\n\n"
+                "### 脚本调用关系\n\n"
+                "...\n\n"
+                "### 配置优化建议\n\n"
+                "1. ...\n\n"
+                "直接输出 Markdown，不要添加任何解释性文字。"
+            )
+
+            response, tool_call_history = self.llm.chat_with_tools_limited(
+                initial_prompt=prompt,
+                tools=tools,
+                system_prompt=system_prompt,
+                max_iterations=20,
+                timeout=300,
+            )
+            print(f"  [StageOrg] 脚本章节 LLM 精简完成（工具调用 {len(tool_call_history)} 次，{len(response)} 字符）")
+            return response.strip()
+
+        except Exception:
+            import traceback
+            print("  [StageOrg] 脚本章节 LLM 精简失败，回退到直接拼接:")
+            traceback.print_exc()
+            parts = []
+            if key_config_detailed:
+                parts.append(key_config_detailed)
+            if call_relation_subsections:
+                parts.append("### 脚本调用关系\n\n" + "\n\n".join(call_relation_subsections))
+            if optimization_subsections:
+                parts.append("### 配置优化建议\n\n" + "\n\n".join(optimization_subsections))
+            return "\n\n".join(parts)
+
+    def _parse_config_entries(self, key_config_detailed: str) -> list:
+        """从关键配置详细分析的 Markdown 表格中解析出结构化条目列表。"""
+        entries = []
+        if not key_config_detailed:
+            return entries
+        for line in key_config_detailed.split('\n'):
+            if not line.startswith('|'):
+                continue
+            cols = [c.strip().strip('`') for c in line.split('|') if c.strip()]
+            if len(cols) < 2:
+                continue
+            # 跳过表头行和分隔行
+            if cols[0] in ('配置文件', '---', '------') or cols[0].startswith('---'):
+                continue
+            entry = {"name": cols[0]}
+            if len(cols) >= 2:
+                entry["description"] = cols[1]
+            if len(cols) >= 3:
+                entry["scale"] = cols[2]
+            entries.append(entry)
+        return entries
 
     def _build_appendix_markdown(self, report_input_data: Dict[str, Any], merged_response: str) -> str:
         call_tree = (report_input_data.get("call_tree") or "").strip()

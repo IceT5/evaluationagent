@@ -112,7 +112,7 @@ class CICDOrchestrator(BaseAgent):
         self.multi_round_check = MultiRoundCheckAgent()
         self.quality_check = QualityCheckAgent(self.llm)
         self.retry_handling = RetryHandlingAgent(self.llm)
-        self.stage_organization = StageOrganizationAgent()
+        self.stage_organization = StageOrganizationAgent(self.llm)
         self.report_generation = ReportGenerationAgent()
         self.summary_generation = CICDSummaryGenerationAgent(self.llm)
     
