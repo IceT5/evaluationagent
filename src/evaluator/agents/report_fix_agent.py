@@ -24,7 +24,7 @@ class ReportFixApplyAgent(BaseAgent):
             name="ReportFixApplyAgent",
             description="自动执行幻觉修复",
             category="analysis",
-            inputs=["review_issues", "cicd_report_md", "ci_data", "architecture_json", "fix_attempt_count"],
+            inputs=["review_issues", "cicd_report_md", "ci_data", "architecture_json"],
             outputs=["corrected_report", "architecture_json", "fix_result", "fix_attempt_count"],
             dependencies=["ReviewerAgent"],
         )
