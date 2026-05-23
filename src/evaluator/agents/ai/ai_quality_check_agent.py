@@ -113,9 +113,11 @@ class AIQualityCheckAgent(BaseAgent):
             item_type = card.get("type", "agent")
             required = self.REQUIRED_BY_TYPE.get(item_type, self.DEFAULT_REQUIRED)
             missing = [f for f in required if not card.get(f)]
-            ev = card.get("evidence", [])
-            if isinstance(ev, list) and len(ev) == 0:
-                missing.append("evidence(empty)")
+            # spec_doc 不产出"证据"章节，跳过 evidence 空列表检查
+            if item_type != "spec_doc":
+                ev = card.get("evidence", [])
+                if isinstance(ev, list) and len(ev) == 0:
+                    missing.append("evidence(empty)")
             if missing:
                 incomplete.append({"item_name": card["name"], "missing": missing})
         ratio = len(incomplete) / len(cards) if cards else 0
