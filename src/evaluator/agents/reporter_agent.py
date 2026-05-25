@@ -1017,15 +1017,14 @@ class ReporterAgent(BaseAgent):
             # agents
             "claude_agent": "agent", "codex_agent": "agent",
             "opencode_agent": "agent", "gemini_agent": "agent",
-            "agents_agent": "agent", "github_agent": "agent",
+            "generic_agent": "agent", "github_agent": "agent",
             # skills
             "claude_skill": "skill", "codex_skill": "skill",
             "opencode_skill": "skill", "gemini_skill": "skill",
-            "agents_skill": "skill", "skills_skill": "skill",
-            "github_skill": "skill",
+            "generic_skill": "skill", "github_skill": "skill",
             # tools / rules
             "claude_tool": "tool", "cursor_rule": "tool",
-            "github_tool": "tool",
+            "github_tool": "tool", "generic_tool": "tool",
             # spec
             "spec_doc": "spec", "copilot_instructions": "spec",
         }
