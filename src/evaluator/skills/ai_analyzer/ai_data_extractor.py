@@ -2,13 +2,21 @@
 
 扫描项目中的 AI 工具化配置文件，构建 item 目录和调用关系图。
 
-支持的文件类型：
-- Claude agents: .claude/agents/*.md
-- Claude skills: .claude/skills/*/SKILL.md
-- Codex agents: .codex/agents/*.toml
-- Cursor rules: .cursor/rules/*.mdc, .cursor/mcp.json
-- 规范文档: AGENTS.md, CLAUDE.md, **/AGENTS.md, **/CLAUDE.md
-- 启发式目录: agents/, skills/, tools/ 等
+支持的工具链目录（整目录递归）：
+- .claude/              Claude Code
+- .codex/               OpenAI Codex
+- .cursor/              Cursor
+- .opencode/            OpenCode
+- .gemini/              Gemini CLI
+- .agents/              通用格式
+- .skills/              通用格式
+- .github/agents/       GitHub Copilot
+- .github/instructions/ GitHub Copilot
+- .github/prompts/      GitHub Copilot
+- .github/codex/        OpenAI Codex (GitHub)
+- .github/skills/       通用格式
+
+全树匹配文件：AGENTS.md, CLAUDE.md, GEMINI.md, CODEX.md
 """
 
 import json
@@ -17,24 +25,34 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-# 扫描路径配置
-SCAN_PATTERNS = {
-    "claude_agents": (".claude/agents", "*.md"),
-    "claude_skills": (".claude/skills", "*/SKILL.md"),
-    "codex_agents": (".codex/agents", "*.toml"),
-    "cursor_rules": (".cursor/rules", "*.mdc"),
-    "cursor_mcp": (".cursor", "mcp.json"),
-    "copilot_instructions": (".github", "copilot-instructions.md"),
+# 整目录递归扫描的工具链目录：(相对路径, type前缀)
+TOOL_DIRS = [
+    (".claude",              "claude"),
+    (".codex",               "codex"),
+    (".cursor",              "cursor"),
+    (".opencode",            "opencode"),
+    (".gemini",              "gemini"),
+    (".agents",              "agents"),
+    (".skills",              "skills"),
+    (".github/agents",       "github"),
+    (".github/instructions", "github"),
+    (".github/prompts",      "github"),
+    (".github/codex",        "github"),
+    (".github/skills",       "github"),
+]
+
+SPEC_DOC_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEX.md"}
+
+# 精确路径的特殊文件
+SPECIAL_FILES = {
+    ".github/copilot-instructions.md": "copilot_instructions",
 }
 
-SPEC_DOC_NAMES = {"AGENTS.md", "CLAUDE.md", "ARCHITECTURE.md"}
+# 排除文件名
+EXCLUDED_FILES = {"opencode.json", ".cursorrules"}
 
-HEURISTIC_DIRS = [
-    ("agents", "Generic agents directory"),
-    ("skills", "Generic skills directory"),
-    ("tools", "Generic tools directory"),
-    ("bots", "Generic bots directory"),
-]
+# 收录的文本文件后缀
+TEXT_SUFFIXES = {".md", ".toml", ".json", ".yaml", ".yml", ".txt", ".mdc", ".py", ".sh", ".ps1", ".bat"}
 
 
 def scan_ai_files(project_path: str) -> Dict[str, Any]:
@@ -48,7 +66,7 @@ def scan_ai_files(project_path: str) -> Dict[str, Any]:
             "items": [
                 {
                     "name": "item-name",
-                    "type": "claude_agent|claude_skill|codex_agent|cursor_rule|cursor_mcp|spec_doc|generic_agent|generic_skill|...",
+                    "type": "claude_agent|claude_skill|opencode_agent|agents_skill|spec_doc|...",
                     "path": ".claude/agents/code-reviewer.md",
                     "description": "...",
                     "tools": ["Read", "Grep"],
@@ -66,24 +84,17 @@ def scan_ai_files(project_path: str) -> Dict[str, Any]:
 
     items: List[Dict] = []
 
-    # 1. Claude agents
-    _scan_claude_agents(root, items)
-    # 2. Claude skills
-    _scan_claude_skills(root, items)
-    # 3. Codex agents
-    _scan_codex_agents(root, items)
-    # 4. Cursor rules
-    _scan_cursor_rules(root, items)
-    # 5. Cursor MCP
-    _scan_cursor_mcp(root, items)
-    # 6. Copilot instructions
-    _scan_copilot_instructions(root, items)
-    # 7. Spec docs
-    _scan_spec_docs(root, items)
-    # 8. Heuristic directories
-    _scan_heuristic_dirs(root, items)
+    # 1. 工具链目录（整目录递归）
+    for rel_dir, prefix in TOOL_DIRS:
+        _scan_tool_dir(root, rel_dir, prefix, items)
 
-    # Deduplicate by path
+    # 2. 特殊文件（精确路径）
+    _scan_special_files(root, items)
+
+    # 3. 全树匹配规范文档
+    _scan_spec_docs(root, items)
+
+    # 去重（路径为 key）
     seen_paths = set()
     unique_items = []
     for item in items:
@@ -292,58 +303,81 @@ def build_global_context(
 
 # ─── 内部扫描函数 ────────────────────────────────────────────
 
-def _scan_claude_agents(root: Path, items: List[Dict]) -> None:
-    agents_dir = root / ".claude" / "agents"
-    if not agents_dir.exists():
+def _infer_type(prefix: str, rel_path: Path) -> Optional[str]:
+    """根据工具前缀和相对路径推断 item type，返回 None 表示不收录。"""
+    parts = rel_path.parts
+    if not parts:
+        return None
+    top = parts[0].lower()
+
+    if "agent" in top:
+        return f"{prefix}_agent"
+    if "skill" in top:
+        return f"{prefix}_skill"
+    if "tool" in top or "command" in top or "plugin" in top:
+        return f"{prefix}_tool"
+    if top == "rules":
+        return f"{prefix}_rule"
+    # 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
+    return None
+
+
+def _scan_tool_dir(root: Path, rel_dir: str, prefix: str, items: List[Dict]) -> None:
+    """递归扫描工具链目录，按子目录名推断 type。"""
+    tool_dir = root / Path(rel_dir)
+    if not tool_dir.exists() or not tool_dir.is_dir():
         return
-    for f in sorted(agents_dir.glob("*.md")):
+
+    # 预先收集所有含 SKILL.md 的目录，其子文件作为 support_files，不独立收录
+    skill_dirs: set = set()
+    for skill_md in tool_dir.rglob("SKILL.md"):
+        skill_dirs.add(skill_md.parent)
+
+    for f in sorted(tool_dir.rglob("*")):
+        if not f.is_file():
+            continue
+        if f.name in EXCLUDED_FILES:
+            continue
+        if f.suffix.lower() not in TEXT_SUFFIXES:
+            continue
+
+        # 非 SKILL.md 文件：若其父目录（或祖先目录）含 SKILL.md，则已作为 support_file 处理，跳过
+        if f.name != "SKILL.md":
+            if any(f.is_relative_to(sd) for sd in skill_dirs):
+                continue
+
+        rel_to_tool = f.relative_to(tool_dir)
+        item_type = _infer_type(prefix, rel_to_tool)
+        if item_type is None:
+            continue
+
         content = f.read_text(encoding="utf-8", errors="ignore")
-        name = f.stem
         desc, tools = _parse_frontmatter_lite(content)
+
+        # SKILL.md：name 取父目录名，收集 support_files
+        if f.name == "SKILL.md":
+            name = f.parent.name
+            support_files = []
+            for sf in sorted(f.parent.rglob("*")):
+                if sf.is_file() and sf != f:
+                    sf_info = {
+                        "path": str(sf.relative_to(root).as_posix()),
+                        "name": sf.name,
+                        "type": sf.suffix,
+                        "size": sf.stat().st_size,
+                    }
+                    if sf.suffix in (".py", ".sh", ".ps1", ".bat", ".groovy"):
+                        sf_info["functions"] = _extract_functions(sf)
+                        sf_info["imports"] = _extract_imports(sf)
+                    support_files.append(sf_info)
+        else:
+            name = f.stem
+            support_files = []
+
         items.append({
             "name": name,
-            "type": "claude_agent",
+            "type": item_type,
             "path": str(f.relative_to(root).as_posix()),
-            "description": desc or name,
-            "tools": tools,
-            "content": content,
-            "support_files": [],
-        })
-
-
-def _scan_claude_skills(root: Path, items: List[Dict]) -> None:
-    skills_dir = root / ".claude" / "skills"
-    if not skills_dir.exists():
-        return
-    for skill_dir in sorted(skills_dir.iterdir()):
-        if not skill_dir.is_dir():
-            continue
-        skill_md = skill_dir / "SKILL.md"
-        if not skill_md.exists():
-            continue
-        content = skill_md.read_text(encoding="utf-8", errors="ignore")
-        name = skill_dir.name
-        desc, tools = _parse_frontmatter_lite(content)
-        # Scan support files
-        support_files = []
-        for sf in sorted(skill_dir.rglob("*")):
-            if sf.is_file() and sf.name != "SKILL.md":
-                rel = str(sf.relative_to(root).as_posix())
-                sf_info = {
-                    "path": rel,
-                    "name": sf.name,
-                    "type": sf.suffix,
-                    "size": sf.stat().st_size,
-                }
-                # For code files, extract function names and imports
-                if sf.suffix in (".py", ".sh", ".ps1", ".bat", ".groovy"):
-                    sf_info["functions"] = _extract_functions(sf)
-                    sf_info["imports"] = _extract_imports(sf)
-                support_files.append(sf_info)
-        items.append({
-            "name": name,
-            "type": "claude_skill",
-            "path": str(skill_md.relative_to(root).as_posix()),
             "description": desc or name,
             "tools": tools,
             "content": content,
@@ -351,74 +385,22 @@ def _scan_claude_skills(root: Path, items: List[Dict]) -> None:
         })
 
 
-def _scan_codex_agents(root: Path, items: List[Dict]) -> None:
-    codex_dir = root / ".codex" / "agents"
-    if not codex_dir.exists():
-        return
-    for f in sorted(codex_dir.glob("*.toml")):
+def _scan_special_files(root: Path, items: List[Dict]) -> None:
+    """扫描精确路径的特殊文件（如 copilot-instructions.md）。"""
+    for rel_path, item_type in SPECIAL_FILES.items():
+        f = root / Path(rel_path)
+        if not f.exists():
+            continue
         content = f.read_text(encoding="utf-8", errors="ignore")
-        name = f.stem
-        desc = _extract_toml_field(content, "description") or name
         items.append({
-            "name": name,
-            "type": "codex_agent",
+            "name": f.stem,
+            "type": item_type,
             "path": str(f.relative_to(root).as_posix()),
-            "description": desc,
+            "description": content.split("\n")[0][:100] if content else f.stem,
             "tools": [],
             "content": content,
             "support_files": [],
         })
-
-
-def _scan_cursor_rules(root: Path, items: List[Dict]) -> None:
-    rules_dir = root / ".cursor" / "rules"
-    if not rules_dir.exists():
-        return
-    for f in sorted(rules_dir.glob("*.mdc")):
-        content = f.read_text(encoding="utf-8", errors="ignore")
-        name = f.stem
-        desc = content.split("\n")[0][:100] if content else name
-        items.append({
-            "name": name,
-            "type": "cursor_rule",
-            "path": str(f.relative_to(root).as_posix()),
-            "description": desc,
-            "tools": [],
-            "content": content,
-            "support_files": [],
-        })
-
-
-def _scan_cursor_mcp(root: Path, items: List[Dict]) -> None:
-    mcp_file = root / ".cursor" / "mcp.json"
-    if not mcp_file.exists():
-        return
-    content = mcp_file.read_text(encoding="utf-8", errors="ignore")
-    items.append({
-        "name": "cursor-mcp-config",
-        "type": "cursor_mcp",
-        "path": str(mcp_file.relative_to(root).as_posix()),
-        "description": "Cursor MCP server configuration",
-        "tools": [],
-        "content": content,
-        "support_files": [],
-    })
-
-
-def _scan_copilot_instructions(root: Path, items: List[Dict]) -> None:
-    copilot_file = root / ".github" / "copilot-instructions.md"
-    if not copilot_file.exists():
-        return
-    content = copilot_file.read_text(encoding="utf-8", errors="ignore")
-    items.append({
-        "name": "copilot-instructions",
-        "type": "copilot_instructions",
-        "path": str(copilot_file.relative_to(root).as_posix()),
-        "description": content.split("\n")[0][:100] if content else "GitHub Copilot instructions",
-        "tools": [],
-        "content": content,
-        "support_files": [],
-    })
 
 
 def _scan_spec_docs(root: Path, items: List[Dict]) -> None:
@@ -450,34 +432,6 @@ def _add_spec_doc(root: Path, doc: Path, items: List[Dict]) -> None:
         "support_files": [],
         "constraint_summary": constraint_summary,
     })
-
-
-def _scan_heuristic_dirs(root: Path, items: List[Dict]) -> None:
-    for dir_name, desc in HEURISTIC_DIRS:
-        hdir = root / dir_name
-        if not hdir.exists() or not hdir.is_dir():
-            continue
-        existing_names = {i["name"] for i in items}
-        for f in sorted(hdir.glob("*")):
-            if not f.is_file():
-                continue
-            if f.suffix not in (".md", ".yaml", ".yml", ".json", ".toml", ".py"):
-                continue
-            rel = str(f.relative_to(root).as_posix())
-            # Skip if already found by dedicated scanners
-            if any(i["path"] == rel for i in items):
-                continue
-            content = f.read_text(encoding="utf-8", errors="ignore")
-            item_type = f"generic_{dir_name.rstrip('s')}"
-            items.append({
-                "name": f.stem,
-                "type": item_type,
-                "path": rel,
-                "description": content.split("\n")[0][:100] if content else f.stem,
-                "tools": [],
-                "content": content,
-                "support_files": [],
-            })
 
 
 # ─── 辅助函数 ──────────────────────────────────────────────
@@ -561,17 +515,6 @@ def _extract_imports(filepath: Path) -> List[str]:
         return imports[:20]
     except Exception:
         return []
-
-
-def _extract_toml_field(content: str, field: str) -> Optional[str]:
-    """从 TOML 内容提取字段值"""
-    match = re.search(rf'^{field}\s*=\s*"(.+?)"', content, re.MULTILINE)
-    if match:
-        return match.group(1)
-    match = re.search(rf"^{field}\s*=\s*'(.+?)'", content, re.MULTILINE)
-    if match:
-        return match.group(1)
-    return None
 
 
 def _count_by_type(items: List[Dict]) -> Dict[str, int]:

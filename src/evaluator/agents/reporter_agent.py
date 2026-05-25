@@ -1014,9 +1014,20 @@ class ReporterAgent(BaseAgent):
         # 弹窗内容 - 孤立 items
         item_type_map = {it["name"]: it.get("type", "") for it in items}
         type_badge_class = {
+            # agents
             "claude_agent": "agent", "codex_agent": "agent",
-            "claude_skill": "skill",
-            "spec_doc": "spec",
+            "opencode_agent": "agent", "gemini_agent": "agent",
+            "agents_agent": "agent", "github_agent": "agent",
+            # skills
+            "claude_skill": "skill", "codex_skill": "skill",
+            "opencode_skill": "skill", "gemini_skill": "skill",
+            "agents_skill": "skill", "skills_skill": "skill",
+            "github_skill": "skill",
+            # tools / rules
+            "claude_tool": "tool", "cursor_rule": "tool",
+            "github_tool": "tool",
+            # spec
+            "spec_doc": "spec", "copilot_instructions": "spec",
         }
         isolated_rows = "".join(
             f'<tr><td>{self._escape_html(n)}</td>'
