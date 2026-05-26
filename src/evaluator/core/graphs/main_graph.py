@@ -646,13 +646,22 @@ def _cicd_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     ci_data = state.get("ci_data", {})
     actions_count = len(ci_data.get("actions", []))
 
-    print(f"\n{'='*50}")
-    print("  CI/CD 分析完成!")
-    print(f"{'='*50}")
+    # 无工作流时保留 no_cicd 状态，避免被 success 覆盖后 finalize_node 误判
+    existing_status = state.get("cicd_analysis", {}).get("status")
+    if workflow_count == 0 or existing_status == "no_cicd":
+        cicd_status = "no_cicd"
+        print(f"\n{'='*50}")
+        print("  CI/CD 分析完成（无工作流）")
+        print(f"{'='*50}")
+    else:
+        cicd_status = "success"
+        print(f"\n{'='*50}")
+        print("  CI/CD 分析完成!")
+        print(f"{'='*50}")
 
     return {
         "cicd_analysis": {
-            "status": "success",
+            "status": cicd_status,
             "workflows_count": workflow_count,
             "actions_count": actions_count,
             "ci_data_path": state.get("ci_data_path"),
