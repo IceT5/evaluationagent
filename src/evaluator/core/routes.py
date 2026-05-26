@@ -537,13 +537,14 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
 
 @traceable(name="route_after_finalize", run_type="chain", tags=['router', 'finalize'])
 def route_after_finalize(state: EvaluatorState) -> Literal["reviewer", "error_handler"]:
-    """finalize 后的路由 — 混合策略：用户期望的分析必须成功"""
+    """finalize 后的路由 — 混合策略：用户期望的分析必须完成（含 no_cicd/failed 终态）"""
     overall = state.get("overall_status", {})
     cicd_status = overall.get("cicd", {})
     ai_status = overall.get("ai", {})
 
-    cicd_ok = not cicd_status.get("run", True) or cicd_status.get("success", False)
-    ai_ok = not ai_status.get("run", True) or ai_status.get("success", False)
+    # 未运行 或 已完成（success/no_cicd/failed 均视为完成，不是卡住）
+    cicd_ok = not cicd_status.get("run", True) or cicd_status.get("completed", False)
+    ai_ok = not ai_status.get("run", True) or ai_status.get("completed", False)
 
     if cicd_ok and ai_ok:
         return "reviewer"
