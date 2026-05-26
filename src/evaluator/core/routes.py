@@ -499,10 +499,12 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
 
         if cicd_success and ai_success:
             analysis_type = "both"
+        elif cicd_success:
+            analysis_type = "cicd"
         elif ai_success:
             analysis_type = "ai"
         else:
-            analysis_type = "cicd"
+            analysis_type = "none"
 
         return {
             "analysis_type": analysis_type,

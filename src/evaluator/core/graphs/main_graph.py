@@ -530,14 +530,22 @@ def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
     """CICD 预处理节点
 
     职责：
-    1. project_path 前置检查（缺失时设置 failed 状态，跳过 core）
-    2. Banner 打印
-    3. Reviewer 触发的外层重试预处理
-    4. cicd_retry_count 重置
-    5. architecture_json_path 设置
+    1. run_cicd=False 检查 → 跳过 core（与 _ai_prep 对称）
+    2. project_path 前置检查（缺失时设置 failed 状态，跳过 core）
+    3. Banner 打印
+    4. Reviewer 触发的外层重试预处理
+    5. cicd_retry_count 重置
+    6. architecture_json_path 设置
     """
     try:
         from evaluator.core.routes import prepare_cicd_reviewer_retry
+
+        # run_cicd=False 时快速跳过，与 _ai_prep 对称
+        if not state.get("run_cicd", True):
+            return {
+                "cicd_analysis": {"status": "no_cicd", "message": "run_cicd=False，跳过 CICD 分析"},
+                "workflow_count": 0,
+            }
 
         # project_path 前置检查
         project_path = state.get("project_path")
@@ -575,8 +583,9 @@ def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
 
 
 def _route_after_cicd_prep(state: EvaluatorState) -> Literal["cicd_core", "finalize"]:
-    """project_path 缺失时跳过 core 直接进入 finalize"""
-    if state.get("cicd_analysis", {}).get("status") == "failed":
+    """project_path 缺失或 run_cicd=False 时跳过 core 直接进入 finalize"""
+    status = state.get("cicd_analysis", {}).get("status")
+    if status in ("failed", "no_cicd"):
         return "finalize"
     return "cicd_core"
 
@@ -646,15 +655,14 @@ def _cicd_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     ci_data = state.get("ci_data", {})
     actions_count = len(ci_data.get("actions", []))
 
-    # 无工作流时保留 no_cicd 状态，避免被 success 覆盖后 finalize_node 误判
+    # 直接透传已有状态：no_cicd 已在 DataExtractionAgent 或 _cicd_prep 里设置好
     existing_status = state.get("cicd_analysis", {}).get("status")
-    if workflow_count == 0 or existing_status == "no_cicd":
-        cicd_status = "no_cicd"
+    cicd_status = existing_status if existing_status == "no_cicd" else "success"
+    if cicd_status == "no_cicd":
         print(f"\n{'='*50}")
         print("  CI/CD 分析完成（无工作流）")
         print(f"{'='*50}")
     else:
-        cicd_status = "success"
         print(f"\n{'='*50}")
         print("  CI/CD 分析完成!")
         print(f"{'='*50}")
@@ -735,14 +743,20 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
     5. ai_retry_count 重置
     """
     try:
-        # run_ai 检查
+        # run_ai=False 时快速跳过，外层只看 ai_analysis_summary，不看 ai_strategy
         if not state.get("run_ai", True):
-            return {"ai_strategy": "skip"}
+            return {
+                "ai_analysis_summary": {"status": "no_ai", "message": "run_ai=False，跳过 AI 分析"},
+                "ai_item_count": 0,
+            }
 
         # project_path 前置检查
         project_path = state.get("project_path")
         if not project_path:
-            return {"errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"]}
+            return {
+                "ai_analysis_summary": {"status": "failed", "error": "项目路径未设置"},
+                "errors": state.get("errors", []) + ["AIAgent: 项目路径未设置"],
+            }
 
         print(f"\n{'='*50}")
         print("  AI 工程化分析 (Agent 架构)")
@@ -779,11 +793,9 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
 
 
 def _route_after_ai_prep(state: EvaluatorState) -> Literal["ai_core", "finalize"]:
-    """run_ai=False 或 project_path 缺失时跳过 core"""
-    if state.get("ai_strategy") == "skip":
-        return "finalize"
-    # project_path 缺失时 state 中有 errors 但没有明确标记，检查 ai_strategy
-    if not state.get("run_ai", True):
+    """run_ai=False 或 project_path 缺失时跳过 core（与 _route_after_cicd_prep 对称）"""
+    status = state.get("ai_analysis_summary", {}).get("status")
+    if status in ("no_ai", "failed"):
         return "finalize"
     return "ai_core"
 
@@ -807,17 +819,20 @@ def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     result_errors = state.get("errors", [])
     report_md = state.get("ai_report_md")
 
-    # skip 路径（item_count==0 或 run_ai=False）→ 写入 no_ai 显式状态，与 cicd no_cicd 对称
+    # 直接透传已有状态：no_ai 已在 AIDataExtractionAgent 或 _ai_prep 里设置好
     ai_summary = state.get("ai_analysis_summary") or {}
-    if not report_md and state.get("ai_strategy") == "skip":
-        ai_summary = {"status": "no_ai", "item_count": state.get("ai_item_count", 0)}
+    # 兜底：有报告但无 summary 状态时补 success；无报告且无状态时说明子图内部出错
+    if report_md and not ai_summary.get("status"):
+        ai_summary = {**ai_summary, "status": "success"}
+    elif not report_md and not ai_summary.get("status"):
+        ai_summary = {"status": "failed", "item_count": state.get("ai_item_count", 0)}
 
     print(f"\n{'='*50}")
     if report_md:
         print(f"  AI 工程化分析完成! ({state.get('ai_item_count', 0)} items)")
     else:
-        strategy = state.get("ai_strategy", "unknown")
-        print(f"  AI 工程化分析未产出报告 (strategy={strategy})")
+        status = ai_summary.get("status", "unknown")
+        print(f"  AI 工程化分析未产出报告 (status={status})")
         if result_errors:
             seen = set()
             for err in result_errors:

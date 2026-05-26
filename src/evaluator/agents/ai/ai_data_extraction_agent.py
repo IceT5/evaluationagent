@@ -64,7 +64,8 @@ class AIDataExtractionAgent(BaseAgent):
                 "ai_data": ai_data,
                 "ai_data_path": ai_data_path,
                 "ai_item_count": 0,
-                "ai_strategy": "skip",
+                "ai_strategy": "skip",                                         # 子图内部流程控制
+                "ai_analysis_summary": {"status": "no_ai", "item_count": 0},  # 外层 wrapper 透传
             }
 
         return {
