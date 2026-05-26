@@ -495,7 +495,7 @@ def finalize_node(state: EvaluatorState) -> Dict[str, Any]:
         ai_success = state.get("ai_report_md") is not None
 
         cicd_completed = cicd_success or cicd_analysis.get("status") in ["no_cicd", "failed"]
-        ai_completed = ai_success or state.get("ai_item_count", 0) == 0 or ai_summary.get("status") == "failed"
+        ai_completed = ai_success or ai_summary.get("status") in ["no_ai", "failed"]
 
         if cicd_success and ai_success:
             analysis_type = "both"

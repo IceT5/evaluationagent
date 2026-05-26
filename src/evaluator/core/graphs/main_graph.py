@@ -798,13 +798,18 @@ def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
     result_errors = state.get("errors", [])
     report_md = state.get("ai_report_md")
 
+    # skip 路径（item_count==0 或 run_ai=False）→ 写入 no_ai 显式状态，与 cicd no_cicd 对称
+    ai_summary = state.get("ai_analysis_summary") or {}
+    if not report_md and state.get("ai_strategy") == "skip":
+        ai_summary = {"status": "no_ai", "item_count": state.get("ai_item_count", 0)}
+
     print(f"\n{'='*50}")
     if report_md:
         print(f"  AI 工程化分析完成! ({state.get('ai_item_count', 0)} items)")
     else:
-        print(f"  AI 工程化分析未产出报告")
+        strategy = state.get("ai_strategy", "unknown")
+        print(f"  AI 工程化分析未产出报告 (strategy={strategy})")
         if result_errors:
-            # 显示所有不重复的错误（reducer 可能导致翻倍）
             seen = set()
             for err in result_errors:
                 if err not in seen:
@@ -826,7 +831,7 @@ def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
         "ai_structural_features": state.get("ai_structural_features"),
         "ai_quality_check_result": state.get("ai_quality_check_result"),
         "ai_report_md": report_md,
-        "ai_analysis_summary": state.get("ai_analysis_summary"),
+        "ai_analysis_summary": ai_summary,
         "ai_retry_count": state.get("ai_retry_count", 0),
         "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": result_errors,
