@@ -69,8 +69,10 @@ class ReporterAgent(BaseAgent):
             ci_data_path = str(cicd_path) if cicd_path.exists() else str(data_dir / "ci_data.json")
 
         run_cicd = state.get("run_cicd", True)
-        if not run_cicd and not Path(md_path).exists():
-            # --ai 模式下没有 CICD 报告，跳过检查，直接用 AI 数据生成 HTML
+        cicd_status = cicd_analysis.get("status")
+        no_cicd_report = not run_cicd or cicd_status == "no_cicd"
+        if no_cicd_report and not Path(md_path).exists():
+            # 无 CICD 报告（run_cicd=False 或项目无工作流），跳过检查，直接用 AI 数据生成 HTML
             md_path = None
         elif not Path(md_path).exists():
             print(f"\n⚠️ 未找到 Markdown 报告: {md_path}")
