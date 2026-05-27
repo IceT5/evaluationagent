@@ -265,6 +265,32 @@ def _clean_incremental_markdown(text: str) -> str:
     lines = [l for idx, l in enumerate(lines) if idx not in rows_to_delete]
     text = '\n'.join(lines)
 
+    # 1b. 删除工具调用相关的加粗行和自然语言描述
+    tool_names = (
+        r'get_workflow_detail|read_script_raw|get_script_content|get_call_graph'
+        r'|search_workflows|get_batch_workflows|get_analyzed_scripts'
+        r'|read_key_config_entries|read_call_relations|read_optimizations'
+    )
+    # 匹配 **使用工具**: xxx / 使用工具: xxx / 调用工具 xxx / **工具调用** 等
+    tool_prose_re = re.compile(
+        rf'^\s*\*?\*?(?:使用工具|调用工具|工具调用|调用的工具|使用的工具|工具使用)\*?\*?\s*[:：]?\s*.*$',
+        re.IGNORECASE,
+    )
+    # 匹配以已知工具名开头的行（如 "get_workflow_detail(name=...)"）
+    tool_call_re = re.compile(
+        rf'^\s*\*?\*?(?:{tool_names})\*?\*?\s*[\(（].*$',
+        re.IGNORECASE,
+    )
+    cleaned_lines = []
+    for line in text.split('\n'):
+        stripped = line.strip()
+        if tool_prose_re.match(stripped):
+            continue
+        if tool_call_re.match(stripped):
+            continue
+        cleaned_lines.append(line)
+    text = '\n'.join(cleaned_lines)
+
     # 2. 删除独立的 --- 分隔符行
     text = re.sub(r'^\s*---\s*$', '', text, flags=re.MULTILINE)
 
@@ -353,24 +379,33 @@ def _extract_script_analysis_data(response: str) -> Dict[str, Any]:
     scripts_section = scripts_section_match.group(0).strip() if scripts_section_match else ""
 
     key_config_match = re.search(
-        r'###\s+关键配置\s*\n([\s\S]*?)(?=\n###\s+|\n##\s+|\Z)',
+        r'#{2,3}\s+关键配置\s*\n([\s\S]*?)(?=\n#{2,3}\s+|\Z)',
         response,
     )
     key_config_markdown = key_config_match.group(0).strip() if key_config_match else ""
     key_config_entries = _extract_key_configs_from_response(response)
+    # 诊断
+    print(f"    [Extract] scripts_section={'有' if scripts_section else '无'}({len(scripts_section)}字符), "
+          f"key_config={'有' if key_config_markdown else '无'}({len(key_config_markdown)}字符)")
 
-    # 提取 ## 关键配置详细分析，分离主表格（### 之前）和子节（### 开始）
+    # 提取 关键配置详细分析，分离主表格（### 之前）和子节（### 开始）
+    # Fallback: LLM 可能输出"关键配置"而非"关键配置详细分析"
     key_config_detailed_match = re.search(
-        r'##\s+关键配置详细分析\s*\n([\s\S]*?)(?=\n##\s+|\Z)',
+        r'#{2,3}\s+关键配置详细分析\s*\n([\s\S]*?)(?=\n#{2,3}\s+|\Z)',
         response,
     )
+    if not key_config_detailed_match:
+        key_config_detailed_match = re.search(
+            r'#{2,3}\s+关键配置\s*\n([\s\S]*?)(?=\n#{2,3}\s+|\Z)',
+            response,
+        )
     main_table_header = ""
     main_table_rows = []
     subsections = ""
     if key_config_detailed_match:
         body = key_config_detailed_match.group(1)
-        # 在第一个 ### 处分割
-        subsection_split = re.search(r'^###\s+', body, re.MULTILINE)
+        # 在第一个 ### 或 ## 处分割（排除自身标题）
+        subsection_split = re.search(r'^#{2,3}\s+(?!关键配置(?:详细分析)?)', body, re.MULTILINE)
         if subsection_split:
             main_part = body[:subsection_split.start()]
             subsections = body[subsection_split.start():].rstrip()
@@ -388,6 +423,24 @@ def _extract_script_analysis_data(response: str) -> Dict[str, Any]:
                 main_table_header = stripped
             else:
                 main_table_rows.append(stripped)
+
+    # Fallback: 如果上述匹配都没提取到子节，直接搜索独立的脚本调用关系/配置优化建议
+    # 支持 ##/###/#### 标题级别（LLM 输出格式不一致）
+    # 注意：rf 字符串中 {{2,4}} 才是正则量词 {2,4}，{2,4} 会被 Python 解释为集合
+    if not subsections:
+        print(f"    [Extract] 主提取无子节，启动 fallback 搜索...")
+        for kw in ['脚本调用关系', '配置优化建议', '脚本配置优化建议']:
+            section_match = re.search(
+                rf'#{{2,4}}\s+{kw}\s*\n([\s\S]*?)(?=\n#{{1,4}}\s+|\Z)',
+                response,
+            )
+            if section_match:
+                subsections += f"\n### {kw}\n{section_match.group(1).rstrip()}\n"
+                print(f"    [Extract] fallback 匹配 '{kw}': {len(section_match.group(1))}字符")
+            else:
+                print(f"    [Extract] fallback 未匹配 '{kw}'")
+    else:
+        print(f"    [Extract] 主提取有子节: {len(subsections)}字符")
 
     return {
         "scripts_section_markdown": scripts_section,
@@ -451,9 +504,9 @@ def _extract_key_configs_from_response(response: str) -> List[dict]:
     
     # 尝试提取 "关键配置" 小节
     match = re.search(
-        r'###\s+关键配置\s*\n(.*?)(?=###|##|$)',
+        r'#{2,3}\s+关键配置\s*\n(.*?)(?=^#{1,3}\s+|\Z)',
         response,
-        re.DOTALL
+        re.DOTALL | re.MULTILINE
     )
     
     if match:
@@ -896,6 +949,24 @@ class LLMInvocationAgent(BaseAgent):
             if not batch_response:
                 continue
             if _is_script_batch(prompt_path, batch):
+                # 诊断：检查原始批次响应的标题结构
+                has_script_dir = '## 脚本目录索引' in batch_response
+                has_call_rel = '### 脚本调用关系' in batch_response or '## 脚本调用关系' in batch_response
+                has_opt = '### 配置优化建议' in batch_response or '## 配置优化建议' in batch_response or '### 脚本配置优化建议' in batch_response
+                has_key_config = '### 关键配置' in batch_response
+                print(f"  [LLMInv] 脚本批次原始响应: {len(batch_response)}字符, "
+                      f"脚本目录索引={has_script_dir}, 关键配置={has_key_config}, "
+                      f"脚本调用关系={has_call_rel}, 配置优化建议={has_opt}")
+                # 打印响应中所有 ### 标题
+                h3_headings = re.findall(r'^#{2,3}\s+(.+)$', batch_response, re.MULTILINE)
+                print(f"  [LLMInv] 脚本批次 H2/H3 标题: {h3_headings[:15]}")
+                # 保存原始批次响应到文件以便诊断
+                try:
+                    debug_path = output_dir / "cicd" / "debug_script_batch_response.txt"
+                    debug_path.write_text(batch_response, encoding="utf-8")
+                    print(f"  [LLMInv] 原始批次响应已保存到: {debug_path}")
+                except Exception as e:
+                    print(f"  [LLMInv] 保存诊断文件失败: {e}")
                 extracted = _extract_script_analysis_data(batch_response)
                 script_analysis_data["scripts_present"] = True
                 if extracted.get("scripts_section_markdown"):
@@ -914,10 +985,14 @@ class LLMInvocationAgent(BaseAgent):
                         matched["rows"].extend(rows)
                     else:
                         groups.append({"header": header, "rows": list(rows)})
-                # 子节：按顺序追加
+                # 子节：按 ### 标题拆分为独立条目后追加
                 subsections = extracted.get("key_config_subsections", "")
                 if subsections:
-                    script_analysis_data["key_config_subsections_list"].append(subsections)
+                    individual = re.split(r'(?=^#{2,3}\s+)', subsections, flags=re.MULTILINE)
+                    for sub in individual:
+                        sub = sub.strip()
+                        if sub:
+                            script_analysis_data["key_config_subsections_list"].append(sub)
             else:
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
@@ -982,6 +1057,11 @@ class LLMInvocationAgent(BaseAgent):
         script_analysis_data["key_config_detailed_analysis"] = rebuilt if len(detailed_parts) > 1 else ""
         script_analysis_data["call_relation_subsections"] = call_relation_subsections
         script_analysis_data["optimization_subsections"] = optimization_subsections
+        # 诊断日志
+        cr_total = sum(len(s) for s in call_relation_subsections)
+        op_total = sum(len(s) for s in optimization_subsections)
+        print(f"  [LLMInv] 脚本子节提取: call_relations={len(call_relation_subsections)}个/{cr_total}字符, "
+              f"optimizations={len(optimization_subsections)}个/{op_total}字符")
 
 
         architecture_json = parsed_main_data.get("architecture_json") or {}
@@ -1336,7 +1416,7 @@ class LLMInvocationAgent(BaseAgent):
 - 超时时间：5 分钟
 - 仅用于当前 batch 的增量补证
 
-请在输出中标注：你调用了哪些工具，以及补齐了哪些缺失信息。
+不要在输出中提及工具调用细节（工具名、参数、调用过程），只输出补证后的分析结果。
 """
 
     def _two_stage_batch_call_single(

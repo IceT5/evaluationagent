@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Optional, Dict, List, Any
 
+_AI_SPEC_SECTION_TITLE = "规范文档概要分析"
+
 from storage import StorageManager
 from .base_agent import BaseAgent, AgentMeta
 
@@ -721,11 +723,14 @@ class ReporterAgent(BaseAgent):
         for domain in ai_organized.get("domains", []):
             domain_name = domain.get("name", "")
             if domain_name:
+                # 跳过"规范文档"域，由独立的 spec section 处理
+                if '规范文档' in domain_name:
+                    continue
                 anchor = self._to_anchor(domain_name)
                 ai_nav_items.append(
                     f'<li><a href="#ai-domain-{anchor}" class="ai-nav-link" data-section="ai-domain-{anchor}">{self._escape_html(domain_name)}</a></li>'
                 )
-        ai_nav_items.append('<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">规范文档</a></li>')
+        ai_nav_items.append(f'<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">{self._escape_html(_AI_SPEC_SECTION_TITLE)}</a></li>')
         ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
 
         # 提取 Round 0 文本作为概览内容，过滤掉已被 4 色卡取代的小节
@@ -739,7 +744,7 @@ class ReporterAgent(BaseAgent):
                 break
 
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
-        domain_html = self._generate_ai_domain_contents(ai_organized)
+        domain_html = self._generate_ai_domain_contents(ai_organized, ai_data)
         spec_html = self._generate_ai_spec_section(assembled_data, ai_data)
         summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
 
@@ -869,10 +874,11 @@ class ReporterAgent(BaseAgent):
                          f'<div class="workflow-card-body collapsed">{self._md_to_html(detail)}</div></div>')
         if not parts:
             return ""
+        title = self._escape_html(_AI_SPEC_SECTION_TITLE)
         return f'''
-            <section id="ai-spec" class="section" data-title="规范文档概要分析">
+            <section id="ai-spec" class="section" data-title="{title}">
                 <div class="section-header">
-                    <h2>规范文档概要分析</h2>
+                    <h2>{title}</h2>
                     <button class="toggle-btn" data-target="ai-spec-content">折叠</button>
                 </div>
                 <div id="ai-spec-content" class="section-content">
@@ -955,7 +961,7 @@ class ReporterAgent(BaseAgent):
     ) -> str:
         """生成 AI 分析完整 section HTML"""
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
-        domain_html = self._generate_ai_domain_contents(ai_organized)
+        domain_html = self._generate_ai_domain_contents(ai_organized, ai_data)
         summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
 
         return f'''
@@ -1131,15 +1137,26 @@ class ReporterAgent(BaseAgent):
         </script>
         '''
 
-    def _generate_ai_domain_contents(self, ai_organized: dict) -> str:
+    def _generate_ai_domain_contents(self, ai_organized: dict, ai_data: dict = None) -> str:
         """生成域详情（每个域是 section，每个 item 是可折叠 workflow-card）"""
         domains = ai_organized.get("domains", [])
         if not domains:
             return ""
 
+        # 构建 name → type 查找表
+        type_map = {}
+        for it in (ai_data or {}).get("items", []):
+            name = it.get("name", "")
+            t = it.get("type", "")
+            if name and t:
+                type_map[name] = t
+
         sections = []
         for domain in domains:
             domain_name = domain.get("name", "未命名域")
+            # 跳过"规范文档"域，由独立的 spec section 处理
+            if '规范文档' in domain_name:
+                continue
             items = domain.get("items", [])
             if not items:
                 continue
@@ -1148,6 +1165,13 @@ class ReporterAgent(BaseAgent):
             item_cards = []
             for item in items:
                 item_name = item.get("name", "")
+                # 类型标签
+                item_type = type_map.get(item_name, '')
+                type_label = ""
+                if 'agent' in item_type:
+                    type_label = ' <span class="ai-type-label agent">[Agent]</span>'
+                elif 'skill' in item_type:
+                    type_label = ' <span class="ai-type-label skill">[Skill]</span>'
                 responsibility = item.get("responsibility", "")
                 boundary = item.get("boundary", "")
                 detail_md = item.get("detail_markdown", "")
@@ -1194,7 +1218,7 @@ class ReporterAgent(BaseAgent):
                 item_cards.append(f'''
                 <div class="workflow-card" id="{item_id}">
                     <div class="workflow-card-header">
-                        <h5 style="margin:0;font-size:14px">{self._escape_html(item_name)}</h5>
+                        <h5 style="margin:0;font-size:14px">{self._escape_html(item_name)}{type_label}</h5>
                         <div class="meta">
                             <span class="meta-item" style="font-size:12px;color:#a0a0c0">{resp_preview}</span>
                             {issue_badge}
@@ -2163,6 +2187,16 @@ class ReporterAgent(BaseAgent):
         .ai-issue-badge.critical { background: #fde8e8; color: #e74c3c; }
         .ai-issue-badge.major { background: #fff3e0; color: #e67e22; }
         .ai-issue-badge.minor { background: #e8f5e9; color: #2ecc71; }
+        .ai-type-label {
+            font-size: 11px;
+            font-weight: normal;
+            padding: 1px 6px;
+            border-radius: 3px;
+            margin-left: 6px;
+            vertical-align: middle;
+        }
+        .ai-type-label.agent { background: #e3f2fd; color: #1976d2; }
+        .ai-type-label.skill { background: #f3e5f5; color: #7b1fa2; }
         .ai-evidence-list {
             list-style: none;
             padding: 0;
