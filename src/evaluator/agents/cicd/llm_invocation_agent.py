@@ -424,14 +424,23 @@ def _extract_script_analysis_data(response: str) -> Dict[str, Any]:
             else:
                 main_table_rows.append(stripped)
 
-    # Fallback: 如果上述匹配都没提取到子节，直接搜索独立的脚本调用关系/配置优化建议
-    # 支持 ##/###/#### 标题级别（LLM 输出格式不一致）
+    # Fallback: 检查子节中是否包含调用关系/优化建议，缺失则从完整响应中搜索
+    # 支持 ##/###/#### 标题级别 + 中文编号格式（一、二、三、）
     # 注意：rf 字符串中 {{2,4}} 才是正则量词 {2,4}，{2,4} 会被 Python 解释为集合
-    if not subsections:
-        print(f"    [Extract] 主提取无子节，启动 fallback 搜索...")
-        for kw in ['脚本调用关系', '配置优化建议', '脚本配置优化建议']:
+    missing_kws = []
+    for kw in ['脚本调用关系', '配置优化建议']:
+        if kw not in subsections:
+            missing_kws.append(kw)
+
+    if missing_kws:
+        if subsections:
+            print(f"    [Extract] 主提取有子节({len(subsections)}字符)但缺少: {missing_kws}，启动 fallback...")
+        else:
+            print(f"    [Extract] 主提取无子节，启动 fallback 搜索...")
+        for kw in missing_kws:
+            # 匹配 markdown 标题（##/###/####）或中文编号（一、二、三、）
             section_match = re.search(
-                rf'#{{2,4}}\s+{kw}\s*\n([\s\S]*?)(?=\n#{{1,4}}\s+|\Z)',
+                rf'(?:#{{2,4}}\s+|[一二三四五六七八九十]+、)\s*{kw}\s*\n([\s\S]*?)(?=\n(?:#{{1,4}}\s+|[一二三四五六七八九十]+、)\s*[^\n]|\Z)',
                 response,
             )
             if section_match:
@@ -439,7 +448,7 @@ def _extract_script_analysis_data(response: str) -> Dict[str, Any]:
                 print(f"    [Extract] fallback 匹配 '{kw}': {len(section_match.group(1))}字符")
             else:
                 print(f"    [Extract] fallback 未匹配 '{kw}'")
-    else:
+    elif subsections:
         print(f"    [Extract] 主提取有子节: {len(subsections)}字符")
 
     return {

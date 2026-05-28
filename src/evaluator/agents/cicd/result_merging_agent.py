@@ -831,22 +831,31 @@ class ResultMergingAgent(BaseAgent):
         无 LLM 时回退到行级去重逻辑。
         """
         def _extract_h3_section(text: str, title_keyword: str) -> str:
-            """提取 ### 级别章节内容（不含标题行），兼容 ## 和 ####"""
+            """提取 ### 级别章节内容（不含标题行），兼容 ##、#### 和中文编号"""
             lines = text.split('\n')
             result = []
             in_section = False
             in_section_level = 0
+            cn_re = re.compile(r'^[一二三四五六七八九十]+、\s*(.+)$')
+            md_re = re.compile(r'^(#{2,4})\s+(.+)$')
             for line in lines:
-                heading_match = re.match(r'^(#{2,4})\s+(.+)$', line)
-                if heading_match and title_keyword in heading_match.group(2):
+                md_match = md_re.match(line)
+                cn_match = cn_re.match(line)
+                if md_match and title_keyword in md_match.group(2):
                     in_section = True
-                    in_section_level = len(heading_match.group(1))
+                    in_section_level = len(md_match.group(1))
                     continue
-                if in_section and heading_match:
-                    # 同级或更高级标题结束当前章节
-                    if len(heading_match.group(1)) <= in_section_level:
-                        break
+                if cn_match and title_keyword in cn_match.group(1):
+                    in_section = True
+                    in_section_level = 3  # 中文编号视为 ### 级别
+                    continue
                 if in_section:
+                    # markdown 标题：同级或更高级结束
+                    if md_match and len(md_match.group(1)) <= in_section_level:
+                        break
+                    # 中文编号标题：结束当前章节
+                    if cn_match:
+                        break
                     result.append(line)
             return '\n'.join(result).strip()
 
