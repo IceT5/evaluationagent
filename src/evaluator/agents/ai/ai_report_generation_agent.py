@@ -55,13 +55,13 @@ class AIReportGenerationAgent(BaseAgent):
             sections.append(rel_supplement)
 
         # Domain division (from organized data)
-        domain_section = self._build_domain_section(organized, next_num)
+        domain_section = self._build_domain_section(organized, next_num, ai_data)
         if domain_section:
             sections.append(domain_section)
             next_num += 1
 
         # Detailed analysis by domain
-        detail_sections, next_num = self._build_detail_sections(organized, next_num)
+        detail_sections, next_num = self._build_detail_sections(organized, next_num, ai_data)
         sections.extend(detail_sections)
 
         # Spec doc analysis (独立章节，直接从 detailed_analyses 读取)
@@ -172,11 +172,19 @@ class AIReportGenerationAgent(BaseAgent):
         import re
         return len(re.findall(r'^## ', text, re.MULTILINE))
 
-    def _build_domain_section(self, organized: Dict, section_num: int = 6) -> str:
+    def _build_domain_section(self, organized: Dict, section_num: int = 6, ai_data: Dict = None) -> str:
         """构建域划分章节"""
         domains = organized.get("domains", [])
         if not domains:
             return ""
+
+        # 构建 name → type 查找表
+        type_map = {}
+        for it in (ai_data or {}).get("items", []):
+            name = it.get("name", "")
+            t = it.get("type", "")
+            if name and t:
+                type_map[name] = t
 
         lines = [f"## {section_num}. 功能域划分\n"]
         lines.append("| 域名 | Item 数量 | 说明 |")
@@ -184,8 +192,22 @@ class AIReportGenerationAgent(BaseAgent):
 
         for domain in domains:
             name = domain.get("name", "")
+            # 跳过"规范文档"域，由 _build_spec_section 独立处理
+            if '规范文档' in name:
+                continue
             count = domain.get("item_count", 0)
-            items_desc = ", ".join(i["name"] for i in domain.get("items", [])[:5])
+            items_desc_parts = []
+            for i in domain.get("items", [])[:5]:
+                item_type = type_map.get(i["name"], '')
+                if 'agent' in item_type:
+                    items_desc_parts.append(f"{i['name']} [Agent]")
+                elif 'skill' in item_type:
+                    items_desc_parts.append(f"{i['name']} [Skill]")
+                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
+                    items_desc_parts.append(f"{i['name']} [Tool]")
+                else:
+                    items_desc_parts.append(i["name"])
+            items_desc = ", ".join(items_desc_parts)
             if count > 5:
                 items_desc += f" ...等{count}个"
             lines.append(f"| {name} | {count} | {items_desc} |")
@@ -202,15 +224,37 @@ class AIReportGenerationAgent(BaseAgent):
 
         return "\n".join(lines)
 
-    def _build_detail_sections(self, organized: Dict, start_num: int = 7):
+    def _build_detail_sections(self, organized: Dict, start_num: int = 7, ai_data: Dict = None):
         """构建各域详细分析（完全从 summary_cards 结构化字段渲染）"""
+        # 构建 name → type 查找表
+        type_map = {}
+        for it in (ai_data or {}).get("items", []):
+            name = it.get("name", "")
+            t = it.get("type", "")
+            if name and t:
+                type_map[name] = t
+
         sections = []
         section_num = start_num
         for domain in organized.get("domains", []):
+            # 跳过"规范文档"域，由 _build_spec_section 独立处理
+            if '规范文档' in domain.get('name', ''):
+                continue
             lines = [f"## {section_num}. {domain.get('name', '未命名域')}\n"]
             item_num = 1
             for item in domain.get("items", []):
-                lines.append(f"### {section_num}.{item_num} {item['name']}\n")
+                item_type = type_map.get(item['name'], '')
+                if 'agent' in item_type:
+                    label = " [Agent]"
+                elif 'skill' in item_type:
+                    label = " [Skill]"
+                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
+                    label = " [Tool]"
+                elif item_type in ('spec_doc', 'copilot_instructions'):
+                    label = " [规范文档]"
+                else:
+                    label = ""
+                lines.append(f"### {section_num}.{item_num} {item['name']}{label}\n")
                 item_num += 1
 
                 if item.get("responsibility"):
@@ -447,7 +491,7 @@ class AIReportGenerationAgent(BaseAgent):
 
     def _build_spec_section(self, assembled: Dict, ai_data: Dict, section_num: int = 0) -> str:
         """构建规范文档概要分析章节（直接从 detailed_analyses 读取，不经过 summary 截断）"""
-        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") in ("spec_doc", "copilot_instructions")]
         if not spec_items:
             return ""
 

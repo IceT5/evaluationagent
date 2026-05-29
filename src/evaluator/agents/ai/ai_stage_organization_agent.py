@@ -39,8 +39,8 @@ class AIStageOrganizationAgent(BaseAgent):
         for domain in domains:
             domain_items = []
             for item_ref in domain.get("items", []):
-                if item_ref.get("type") == "spec_doc":
-                    continue  # spec_doc 由独立章节展示，不放入功能域
+                if item_ref.get("type") in ("spec_doc", "copilot_instructions"):
+                    continue  # spec_doc/copilot_instructions 由独立章节展示，不放入功能域
                 item_name = item_ref.get("name", "")
                 card = card_lookup.get(item_name, {})
 

@@ -438,10 +438,10 @@ def _extract_script_analysis_data(response: str) -> Dict[str, Any]:
         else:
             print(f"    [Extract] 主提取无子节，启动 fallback 搜索...")
         for kw in missing_kws:
-            # 匹配 markdown 标题（##/###/####）或中文编号（一、二、三、）
+            # 按关键词定位：找到包含关键词的行，截取到下一个标题行或文末
             section_match = re.search(
-                rf'(?:#{{2,4}}\s+|[一二三四五六七八九十]+、)\s*{kw}\s*\n([\s\S]*?)(?=\n(?:#{{1,4}}\s+|[一二三四五六七八九十]+、)\s*[^\n]|\Z)',
-                response,
+                rf'^[^\n]*{kw}[^\n]*\n([\s\S]*?)(?=^[^\n]*(?:脚本调用关系|配置优化建议|关键配置详细分析|脚本配置优化建议)[^\n]*$|\Z)',
+                response, flags=re.MULTILINE,
             )
             if section_match:
                 subsections += f"\n### {kw}\n{section_match.group(1).rstrip()}\n"
@@ -994,10 +994,14 @@ class LLMInvocationAgent(BaseAgent):
                         matched["rows"].extend(rows)
                     else:
                         groups.append({"header": header, "rows": list(rows)})
-                # 子节：按 ### 标题拆分为独立条目后追加
+                # 子节：按包含关键词的行拆分为独立条目后追加（兼容 ###、中文编号等格式）
                 subsections = extracted.get("key_config_subsections", "")
                 if subsections:
-                    individual = re.split(r'(?=^#{2,3}\s+)', subsections, flags=re.MULTILINE)
+                    _sub_kws = ['脚本调用关系', '配置优化建议', '脚本配置优化建议', '关键配置详细分析']
+                    individual = re.split(
+                        r'(?=^[^\n]*(?:' + '|'.join(_sub_kws) + r')[^\n]*$)',
+                        subsections, flags=re.MULTILINE,
+                    )
                     for sub in individual:
                         sub = sub.strip()
                         if sub:

@@ -229,6 +229,7 @@ class StageOrganizationAgent(BaseAgent):
                     pass
 
         consolidated = self._consolidate_scripts_with_llm(state, script_analysis_data)
+        print(f"  [StageOrg] 脚本章节输出: scripts_section={len(scripts_section)}字符, consolidated={len(consolidated)}字符")
 
         if scripts_section and consolidated:
             return scripts_section.rstrip() + "\n\n" + consolidated
@@ -251,6 +252,13 @@ class StageOrganizationAgent(BaseAgent):
         call_relation_subsections = script_analysis_data.get("call_relation_subsections", [])
         optimization_subsections = script_analysis_data.get("optimization_subsections", [])
         workflow_details_data = state.get("workflow_details_data") or {}
+
+        # 诊断日志
+        cr_total = sum(len(s) for s in call_relation_subsections)
+        op_total = sum(len(s) for s in optimization_subsections)
+        print(f"  [StageOrg] 脚本章节输入: key_config_detailed={len(key_config_detailed)}字符, "
+              f"call_relations={len(call_relation_subsections)}批次/{cr_total}字符, "
+              f"optimizations={len(optimization_subsections)}批次/{op_total}字符")
 
         # 解析关键配置表格为结构化条目列表
         config_entries = self._parse_config_entries(key_config_detailed)
@@ -332,7 +340,14 @@ class StageOrganizationAgent(BaseAgent):
                 timeout=300,
             )
             print(f"  [StageOrg] 脚本章节 LLM 精简完成（工具调用 {len(tool_call_history)} 次，{len(response)} 字符）")
-            return response.strip()
+            # 诊断：检查输出是否包含调用关系和优化建议
+            has_cr = '调用关系' in response
+            has_op = '优化建议' in response
+            print(f"  [StageOrg] LLM 输出包含: 调用关系={has_cr}, 优化建议={has_op}")
+            result = response.strip()
+            if result and '关键配置详细分析' not in result.split('\n', 3)[0]:
+                result = "## 关键配置详细分析\n\n" + result
+            return result
 
         except Exception:
             import traceback

@@ -173,7 +173,11 @@ class LLMClient:
             if isinstance(content, str):
                 return content
             elif isinstance(content, list):
-                return "".join(str(item) for item in content)
+                return "".join(
+                    item.get("text", "") if isinstance(item, dict)
+                    else (item.text if hasattr(item, 'text') else str(item))
+                    for item in content
+                )
             return str(content)
         except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
             raise self._InterruptException("LLM 请求已取消")
@@ -266,7 +270,11 @@ class LLMClient:
                 if isinstance(content, str):
                     response_text = content
                 elif isinstance(content, list):
-                    response_text = "".join(str(item) for item in content)
+                    response_text = "".join(
+                        item.get("text", "") if isinstance(item, dict)
+                        else (item.text if hasattr(item, 'text') else str(item))
+                        for item in content
+                    )
                 else:
                     response_text = str(content)
                 
@@ -333,7 +341,8 @@ class LLMClient:
                     response_content = ""
                 elif isinstance(response_content, list):
                     response_content = "".join(
-                        item.text if hasattr(item, 'text') else str(item)
+                        item.get("text", "") if isinstance(item, dict)
+                        else (item.text if hasattr(item, 'text') else str(item))
                         for item in response_content
                     )
 

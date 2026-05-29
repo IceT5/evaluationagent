@@ -273,12 +273,15 @@ def build_global_context(
     agents_count = sum(1 for i in items if "agent" in i.get("type", ""))
     skills_count = sum(1 for i in items if "skill" in i.get("type", ""))
     rules_count = sum(1 for i in items if "rule" in i.get("type", ""))
-    specs_count = sum(1 for i in items if i.get("type") == "spec_doc")
+    tools_count = sum(1 for i in items if "tool" in i.get("type", "") or "command" in i.get("type", ""))
+    specs_count = sum(1 for i in items if i.get("type") in ("spec_doc", "copilot_instructions"))
 
     context += "## 项目信息\n"
     context += f"- 项目名称: {project_name}\n"
     context += f"- Agents 总数: {agents_count}\n"
     context += f"- Skills 总数: {skills_count}\n"
+    if tools_count:
+        context += f"- Tools 总数: {tools_count}\n"
     if rules_count:
         context += f"- Rules 总数: {rules_count}\n"
     if specs_count:
@@ -303,22 +306,47 @@ def build_global_context(
 
 # ─── 内部扫描函数 ────────────────────────────────────────────
 
-def _infer_type(prefix: str, rel_path: Path) -> Optional[str]:
-    """根据工具前缀和相对路径推断 item type，返回 None 表示不收录。"""
+def _infer_type(prefix: str, rel_path: Path, rel_dir: str = "") -> Optional[str]:
+    """根据工具前缀、目录上下文和相对路径推断 item type，返回 None 表示不收录。
+
+    优先用 rel_dir 的末级目录名推断（如 .github/agents → agents → _agent），
+    确保目录下所有文件都继承目录的类型语义。
+    回退到 rel_path 的路径组件逐级匹配。
+    """
+    # 1. 优先用目录上下文推断
+    dir_name = Path(rel_dir).name.lower() if rel_dir else ""
+    if dir_name:
+        if "agent" in dir_name:
+            return f"{prefix}_agent"
+        if "skill" in dir_name:
+            return f"{prefix}_skill"
+        if "tool" in dir_name or "command" in dir_name or "plugin" in dir_name:
+            return f"{prefix}_tool"
+        if dir_name == "rules":
+            return f"{prefix}_rule"
+        if "instruction" in dir_name:
+            return "copilot_instructions"
+        if "prompt" in dir_name:
+            return f"{prefix}_tool"
+
+    # 2. 回退：按路径组件逐级匹配（兼容子目录结构）
     parts = rel_path.parts
     if not parts:
         return None
-    top = parts[0].lower()
+    for part in parts[:-1]:  # 排除文件名本身，只看目录组件
+        part_lower = part.lower()
+        if "agent" in part_lower:
+            return f"{prefix}_agent"
+        if "skill" in part_lower:
+            return f"{prefix}_skill"
+        if "tool" in part_lower or "command" in part_lower or "plugin" in part_lower:
+            return f"{prefix}_tool"
+        if part_lower == "rules":
+            return f"{prefix}_rule"
+        if "instruction" in part_lower:
+            return "copilot_instructions"
 
-    if "agent" in top:
-        return f"{prefix}_agent"
-    if "skill" in top:
-        return f"{prefix}_skill"
-    if "tool" in top or "command" in top or "plugin" in top:
-        return f"{prefix}_tool"
-    if top == "rules":
-        return f"{prefix}_rule"
-    # 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
+    # 3. 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
     return None
 
 
@@ -347,7 +375,7 @@ def _scan_tool_dir(root: Path, rel_dir: str, prefix: str, items: List[Dict]) -> 
                 continue
 
         rel_to_tool = f.relative_to(tool_dir)
-        item_type = _infer_type(prefix, rel_to_tool)
+        item_type = _infer_type(prefix, rel_to_tool, rel_dir)
         if item_type is None:
             continue
 

@@ -196,19 +196,80 @@ class AISummaryGenerationAgent(BaseAgent):
     def _parse_summary(self, response: str) -> Dict:
         match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
         if match:
+            text = match.group(1).strip()
             try:
-                return json.loads(match.group(1).strip())
+                return json.loads(text)
             except json.JSONDecodeError:
-                pass
+                # JSON 语法错误（常见：LLM 字符串值内未转义引号），逐字段兜底提取
+                result = self._extract_fields_fallback(text)
+                if result:
+                    return result
 
         match = re.search(r"\{[\s\S]*\"scores\"[\s\S]*\}", response)
         if match:
             try:
                 return json.loads(match.group(0))
             except json.JSONDecodeError:
-                pass
+                result = self._extract_fields_fallback(match.group(0))
+                if result:
+                    return result
 
         return {"raw_response": response}
+
+    @staticmethod
+    def _extract_fields_fallback(text: str) -> Optional[Dict]:
+        """JSON 整体解析失败时，逐字段提取 scores/strengths/weaknesses/recommendations/notable_observations。
+
+        用括号匹配定位每个顶层字段的边界，再尝试解析。
+        如果字段内部也有语法错误（如未转义引号），逐行修复后重试。
+        """
+        result = {}
+        for key in ("scores", "strengths", "weaknesses", "recommendations", "notable_observations"):
+            m = re.search(rf'"{key}"\s*:\s*([\{{\[])', text)
+            if not m:
+                continue
+            open_ch = m.group(1)
+            close_ch = '}' if open_ch == '{' else ']'
+            start = m.end(1)
+            depth = 1
+            pos = start
+            in_str = False
+            escape = False
+            while pos < len(text) and depth > 0:
+                ch = text[pos]
+                if escape:
+                    escape = False
+                elif ch == '\\':
+                    escape = True
+                elif ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == open_ch:
+                        depth += 1
+                    elif ch == close_ch:
+                        depth -= 1
+                pos += 1
+            if depth != 0:
+                continue
+            raw = text[m.start(1):pos]
+            try:
+                result[key] = json.loads(raw)
+            except json.JSONDecodeError:
+                # 字段内部语法错误：逐行修复字符串值中未转义的双引号
+                fixed_lines = []
+                for line in raw.split('\n'):
+                    fm = re.match(r'^(\s*"[^"]+"\s*:\s*)"(.*)"([,\]]?)$', line)
+                    if fm:
+                        prefix, val, suffix = fm.group(1), fm.group(2), fm.group(3)
+                        val = re.sub(r'(?<!\\)"', r'\\"', val)
+                        fixed_lines.append(f'{prefix}"{val}"{suffix}')
+                    else:
+                        fixed_lines.append(line)
+                try:
+                    result[key] = json.loads('\n'.join(fixed_lines))
+                except json.JSONDecodeError:
+                    pass
+        return result or None
 
     def _heuristic_summary(self, cards: List[Dict], domain_mapping: Dict, structural: Dict) -> Dict:
         total_items = len(cards)

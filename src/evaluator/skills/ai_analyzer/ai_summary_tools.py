@@ -190,7 +190,7 @@ class AISummaryToolkit:
 
         # 提取 spec_doc 的详细分析
         detailed = assembled_data.get("detailed_analyses", {})
-        spec_names = {i["name"] for i in ai_data.get("items", []) if i.get("type") == "spec_doc"}
+        spec_names = {i["name"] for i in ai_data.get("items", []) if i.get("type") in ("spec_doc", "copilot_instructions")}
         self._spec_analyses = {name: detailed[name] for name in spec_names if name in detailed}
 
     def get_tools(self) -> List[BaseTool]:

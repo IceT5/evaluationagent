@@ -101,9 +101,10 @@ class AIQualityCheckAgent(BaseAgent):
             "passed": coverage >= 0.8,
         }
 
-    # spec_doc 不产出 boundary，只需 responsibility
+    # spec_doc/copilot_instructions 不产出 boundary，只需 responsibility
     REQUIRED_BY_TYPE = {
         "spec_doc": ["responsibility"],
+        "copilot_instructions": ["responsibility"],
     }
     DEFAULT_REQUIRED = ["responsibility", "boundary"]
 
@@ -114,7 +115,7 @@ class AIQualityCheckAgent(BaseAgent):
             required = self.REQUIRED_BY_TYPE.get(item_type, self.DEFAULT_REQUIRED)
             missing = [f for f in required if not card.get(f)]
             # spec_doc 不产出"证据"章节，跳过 evidence 空列表检查
-            if item_type != "spec_doc":
+            if item_type not in ("spec_doc", "copilot_instructions"):
                 ev = card.get("evidence", [])
                 if isinstance(ev, list) and len(ev) == 0:
                     missing.append("evidence(empty)")

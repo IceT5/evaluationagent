@@ -854,7 +854,7 @@ class ReporterAgent(BaseAgent):
 
     def _generate_ai_spec_section(self, assembled_data: dict, ai_data: dict) -> str:
         """生成规范文档概要分析 section"""
-        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") in ("spec_doc", "copilot_instructions")]
         if not spec_items:
             return ""
         detailed = assembled_data.get("detailed_analyses", {})
@@ -1172,6 +1172,8 @@ class ReporterAgent(BaseAgent):
                     type_label = ' <span class="ai-type-label agent">[Agent]</span>'
                 elif 'skill' in item_type:
                     type_label = ' <span class="ai-type-label skill">[Skill]</span>'
+                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
+                    type_label = ' <span class="ai-type-label tool">[Tool]</span>'
                 responsibility = item.get("responsibility", "")
                 boundary = item.get("boundary", "")
                 detail_md = item.get("detail_markdown", "")
@@ -2025,6 +2027,7 @@ class ReporterAgent(BaseAgent):
         }
         .ai-modal-badge.agent { background: #2980b9; color: #fff; }
         .ai-modal-badge.skill { background: #27ae60; color: #fff; }
+        .ai-modal-badge.tool  { background: #e67e22; color: #fff; }
         .ai-modal-badge.spec  { background: #8e44ad; color: #fff; }
         .ai-detail-content strong {
             display: inline;
@@ -2197,6 +2200,7 @@ class ReporterAgent(BaseAgent):
         }
         .ai-type-label.agent { background: #e3f2fd; color: #1976d2; }
         .ai-type-label.skill { background: #f3e5f5; color: #7b1fa2; }
+        .ai-type-label.tool  { background: #fdf2e9; color: #e67e22; }
         .ai-evidence-list {
             list-style: none;
             padding: 0;
