@@ -274,7 +274,7 @@ def build_global_context(
     skills_count = sum(1 for i in items if "skill" in i.get("type", ""))
     rules_count = sum(1 for i in items if "rule" in i.get("type", ""))
     tools_count = sum(1 for i in items if "tool" in i.get("type", "") or "command" in i.get("type", ""))
-    specs_count = sum(1 for i in items if i.get("type") in ("spec_doc", "copilot_instructions"))
+    specs_count = sum(1 for i in items if i.get("type") == "spec_doc")
 
     context += "## 项目信息\n"
     context += f"- 项目名称: {project_name}\n"

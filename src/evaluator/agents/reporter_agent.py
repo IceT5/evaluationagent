@@ -854,7 +854,7 @@ class ReporterAgent(BaseAgent):
 
     def _generate_ai_spec_section(self, assembled_data: dict, ai_data: dict) -> str:
         """生成规范文档概要分析 section"""
-        spec_items = [i for i in ai_data.get("items", []) if i.get("type") in ("spec_doc", "copilot_instructions")]
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
         if not spec_items:
             return ""
         detailed = assembled_data.get("detailed_analyses", {})

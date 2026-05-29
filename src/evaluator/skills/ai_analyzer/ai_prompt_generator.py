@@ -75,7 +75,7 @@ def generate_ai_prompts(ai_data: Dict, output_dir: str) -> Dict[str, Any]:
     ]
 
     # Generate batch prompts
-    _spec_types = ("spec_doc", "copilot_instructions")
+    _spec_types = ("spec_doc",)
     non_spec_items = [i for i in items if i.get("type") not in _spec_types]
     spec_items = [i for i in items if i.get("type") in _spec_types]
 
@@ -111,7 +111,7 @@ def _generate_round_0(items: List[Dict], relationships: Dict, project_name: str)
         t = item.get("type", "unknown")
         stats[t] = stats.get(t, 0) + 1
 
-    spec_docs = [i for i in items if i.get("type") in ("spec_doc", "copilot_instructions")]
+    spec_docs = [i for i in items if i.get("type") == "spec_doc"]
     spec_list = "\n".join(f"- {i['path']}" for i in spec_docs)
 
     # Relationship summary
@@ -179,7 +179,7 @@ def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str)
     pair_text = "\n".join(pair_lines) if pair_lines else "无调用关系"
 
     # Spec constraint summary
-    spec_docs = [i for i in items if i.get("type") in ("spec_doc", "copilot_instructions")]
+    spec_docs = [i for i in items if i.get("type") == "spec_doc"]
     constraint_parts = []
     for sd in spec_docs:
         cs = sd.get("constraint_summary", "")
@@ -309,7 +309,7 @@ def _generate_batch_inputs(
     all_items = non_spec_items + spec_items
 
     for idx, batch in enumerate(non_spec_batches):
-        is_spec_batch = all(i.get("type") in ("spec_doc", "copilot_instructions") for i in batch)
+        is_spec_batch = all(i.get("type") == "spec_doc" for i in batch)
         prompt = _build_batch_prompt(batch, relationships, global_context, all_items, project_name, idx, total_batches, is_spec_batch)
         batches.append({
             "batch_index": idx,

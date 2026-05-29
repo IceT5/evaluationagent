@@ -250,7 +250,7 @@ class AIReportGenerationAgent(BaseAgent):
                     label = " [Skill]"
                 elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
                     label = " [Tool]"
-                elif item_type in ('spec_doc', 'copilot_instructions'):
+                elif item_type == 'spec_doc':
                     label = " [规范文档]"
                 else:
                     label = ""
@@ -491,7 +491,7 @@ class AIReportGenerationAgent(BaseAgent):
 
     def _build_spec_section(self, assembled: Dict, ai_data: Dict, section_num: int = 0) -> str:
         """构建规范文档概要分析章节（直接从 detailed_analyses 读取，不经过 summary 截断）"""
-        spec_items = [i for i in ai_data.get("items", []) if i.get("type") in ("spec_doc", "copilot_instructions")]
+        spec_items = [i for i in ai_data.get("items", []) if i.get("type") == "spec_doc"]
         if not spec_items:
             return ""
 
