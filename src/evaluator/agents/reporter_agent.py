@@ -798,6 +798,7 @@ class ReporterAgent(BaseAgent):
         "调用关系密度",
         "调用关系类型分布",
         "循环依赖",
+        "孤立",
     }
 
     def _filter_round0_sections(self, text: str) -> str:
