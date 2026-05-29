@@ -45,7 +45,7 @@ SPEC_DOC_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEX.md"}
 
 # 精确路径的特殊文件
 SPECIAL_FILES = {
-    ".github/copilot-instructions.md": "copilot_instructions",
+    ".github/copilot-instructions.md": "spec_doc",
 }
 
 # 排除文件名
@@ -325,7 +325,7 @@ def _infer_type(prefix: str, rel_path: Path, rel_dir: str = "") -> Optional[str]
         if dir_name == "rules":
             return f"{prefix}_rule"
         if "instruction" in dir_name:
-            return "copilot_instructions"
+            return "spec_doc"
         if "prompt" in dir_name:
             return f"{prefix}_tool"
 
@@ -344,7 +344,7 @@ def _infer_type(prefix: str, rel_path: Path, rel_dir: str = "") -> Optional[str]
         if part_lower == "rules":
             return f"{prefix}_rule"
         if "instruction" in part_lower:
-            return "copilot_instructions"
+            return "spec_doc"
 
     # 3. 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
     return None
