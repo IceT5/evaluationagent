@@ -345,6 +345,8 @@ def _infer_type(prefix: str, rel_path: Path, rel_dir: str = "") -> Optional[str]
             return f"{prefix}_rule"
         if "instruction" in part_lower:
             return "spec_doc"
+        if "prompt" in part_lower:
+            return f"{prefix}_tool"
 
     # 3. 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
     return None
