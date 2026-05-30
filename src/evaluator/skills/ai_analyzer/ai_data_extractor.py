@@ -3,18 +3,23 @@
 扫描项目中的 AI 工具化配置文件，构建 item 目录和调用关系图。
 
 支持的工具链目录（整目录递归）：
-- .claude/              Claude Code
-- .codex/               OpenAI Codex
-- .cursor/              Cursor
+
+根目录（CLI 工具直接读取）：
+- .claude/              Claude Code CLI
+- .codex/               OpenAI Codex CLI
+- .cursor/              Cursor IDE
 - .opencode/            OpenCode
 - .gemini/              Gemini CLI
 - .agents/              通用格式
 - .skills/              通用格式
+
+.github/ 下（GitHub Actions 集成读取）：
 - .github/agents/       GitHub Copilot
 - .github/instructions/ GitHub Copilot
 - .github/prompts/      GitHub Copilot
-- .github/codex/        OpenAI Codex (GitHub)
-- .github/skills/       通用格式
+- .github/skills/       GitHub Copilot
+- .github/codex/        OpenAI Codex GitHub Action（平台目录，子目录如 prompts/agents/）
+- .github/claude/       Claude Code GitHub Action（平台目录，子目录如 prompts/agents/）
 
 全树匹配文件：AGENTS.md, CLAUDE.md, GEMINI.md, CODEX.md
 """
@@ -27,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # 整目录递归扫描的工具链目录：(相对路径, type前缀)
 TOOL_DIRS = [
+    # 根目录（CLI 工具直接读取）
     (".claude",              "claude"),
     (".codex",               "codex"),
     (".cursor",              "cursor"),
@@ -34,12 +40,43 @@ TOOL_DIRS = [
     (".gemini",              "gemini"),
     (".agents",              "generic"),
     (".skills",              "generic"),
+    # .github/ 下（GitHub Actions 集成读取）
     (".github/agents",       "github"),
     (".github/instructions", "github"),
     (".github/prompts",      "github"),
-    (".github/codex",        "github"),
     (".github/skills",       "github"),
+    (".github/codex",        "github"),   # 平台目录，子目录如 prompts/agents/
+    (".github/claude",       "github"),   # 平台目录，子目录如 prompts/agents/
+    (".github/gemini",       "github"),   # 平台目录，子目录如 prompts/agents/
+    (".github/cursor",       "github"),   # 平台目录，子目录如 prompts/agents/
+    (".github/opencode",     "github"),   # 平台目录，子目录如 prompts/agents/
 ]
+
+# .github/ 下的平台目录名（末级目录名是平台名而非类型名，需用子目录名推断类型）
+# 必须与 TOOL_DIRS 中 .github/ 平台目录条目保持一致
+_GITHUB_PLATFORMS = {"codex", "claude", "gemini", "cursor", "opencode"}
+
+# 类型关键字 → type 后缀映射（精确匹配，含单复数形式）
+_TYPE_KEYWORDS = {
+    "agent":        "_agent",
+    "agents":       "_agent",
+    "skill":        "_skill",
+    "skills":       "_skill",
+    "tool":         "_tool",
+    "tools":        "_tool",
+    "command":      "_tool",
+    "commands":     "_tool",
+    "plugin":       "_tool",
+    "plugins":      "_tool",
+    "prompt":       "_tool",
+    "prompts":      "_tool",
+    "template":     "_tool",
+    "templates":    "_tool",
+    "mcp":          "_tool",
+    "rules":        "_rule",
+    "instruction":  "_spec_doc",
+    "instructions": "_spec_doc",
+}
 
 SPEC_DOC_NAMES = {"AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEX.md"}
 
@@ -306,49 +343,46 @@ def build_global_context(
 
 # ─── 内部扫描函数 ────────────────────────────────────────────
 
+def _match_type_keyword(prefix: str, name: str) -> Optional[str]:
+    """统一的类型关键字匹配（精确匹配），返回 type 字符串或 None"""
+    name_lower = name.lower()
+    suffix = _TYPE_KEYWORDS.get(name_lower)
+    if suffix:
+        return "spec_doc" if suffix == "_spec_doc" else f"{prefix}{suffix}"
+    return None
+
+
 def _infer_type(prefix: str, rel_path: Path, rel_dir: str = "") -> Optional[str]:
     """根据工具前缀、目录上下文和相对路径推断 item type，返回 None 表示不收录。
 
-    优先用 rel_dir 的末级目录名推断（如 .github/agents → agents → _agent），
-    确保目录下所有文件都继承目录的类型语义。
-    回退到 rel_path 的路径组件逐级匹配。
+    逻辑：
+    1. 平台目录（.github/codex、.github/claude 等）→ 用 rel_path 第一级目录推断
+    2. 普通目录 → 用 rel_dir 末级目录名推断
+    3. 回退 → rel_path 路径组件逐级匹配
     """
-    # 1. 优先用目录上下文推断
     dir_name = Path(rel_dir).name.lower() if rel_dir else ""
-    if dir_name:
-        if "agent" in dir_name:
-            return f"{prefix}_agent"
-        if "skill" in dir_name:
-            return f"{prefix}_skill"
-        if "tool" in dir_name or "command" in dir_name or "plugin" in dir_name:
-            return f"{prefix}_tool"
-        if dir_name == "rules":
-            return f"{prefix}_rule"
-        if "instruction" in dir_name:
-            return "spec_doc"
-        if "prompt" in dir_name:
-            return f"{prefix}_tool"
 
-    # 2. 回退：按路径组件逐级匹配（兼容子目录结构）
-    parts = rel_path.parts
-    if not parts:
+    # 1. 平台目录 → 用 rel_path 的第一级目录推断类型
+    if dir_name in _GITHUB_PLATFORMS:
+        first_part = rel_path.parts[0] if rel_path.parts else ""
+        result = _match_type_keyword(prefix, first_part)
+        if result:
+            return result
+        # 平台目录下无法识别的子目录 → 不收录
         return None
-    for part in parts[:-1]:  # 排除文件名本身，只看目录组件
-        part_lower = part.lower()
-        if "agent" in part_lower:
-            return f"{prefix}_agent"
-        if "skill" in part_lower:
-            return f"{prefix}_skill"
-        if "tool" in part_lower or "command" in part_lower or "plugin" in part_lower:
-            return f"{prefix}_tool"
-        if part_lower == "rules":
-            return f"{prefix}_rule"
-        if "instruction" in part_lower:
-            return "spec_doc"
-        if "prompt" in part_lower:
-            return f"{prefix}_tool"
 
-    # 3. 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
+    # 2. 普通目录 → 用 dir_name 推断
+    result = _match_type_keyword(prefix, dir_name)
+    if result:
+        return result
+
+    # 3. 回退：路径组件逐级匹配（兼容子目录结构）
+    for part in rel_path.parts[:-1]:
+        result = _match_type_keyword(prefix, part)
+        if result:
+            return result
+
+    # 4. 顶层 config 文件（settings.json、opencode.json 等）→ 不收录
     return None
 
 
