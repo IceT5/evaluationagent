@@ -1196,43 +1196,56 @@ class ReviewerAgent(BaseAgent):
 
         fabricated_paths = []
 
-        for domain in organized.get("domains", []):
-            for item in domain.get("items", []):
-                evidence = item.get("evidence", [])
-                if not isinstance(evidence, list):
+        # Collect all items from both phases (new) and domains (legacy) structures
+        all_items = []
+        phases = organized.get("phases", [])
+        if phases:
+            for phase in phases:
+                if phase.get("has_domains"):
+                    for domain in phase.get("domains", []):
+                        all_items.extend(domain.get("items", []))
+                else:
+                    all_items.extend(phase.get("items", []))
+        else:
+            for domain in organized.get("domains", []):
+                all_items.extend(domain.get("items", []))
+
+        for item in all_items:
+            evidence = item.get("evidence", [])
+            if not isinstance(evidence, list):
+                continue
+            valid_evidence = []
+            for ev in evidence:
+                if not isinstance(ev, str):
+                    valid_evidence.append(ev)
                     continue
-                valid_evidence = []
-                for ev in evidence:
-                    if not isinstance(ev, str):
-                        valid_evidence.append(ev)
-                        continue
-                    # 提取路径部分：去掉反引号、说明文字，处理 "path:行号" 格式
-                    # 证据格式示例：
-                    #   `.claude/agents/foo.md` — 说明
-                    #   .claude/agents/foo.md:42
-                    #   `.claude/agents/foo.md:42-50` — 说明
-                    ev_clean = ev.strip().lstrip("`").split("`")[0]  # 去掉反引号包裹
-                    ev_path = ev_clean.split(":")[0].strip().split(" ")[0].strip()  # 取路径部分
-                    ev_path = ev_path.lstrip("/")  # 去掉开头斜杠
-                    if not ev_path or ev_path.startswith("—") or ev_path.startswith("-"):
-                        valid_evidence.append(ev)
-                        continue
-                    # 只对看起来像文件路径的 evidence 做存在性检查
-                    # 判断依据：包含路径分隔符或有文件扩展名
-                    # 纯描述性文字（如"项目中不存在 X"）直接保留，不做路径检查
-                    has_separator = "/" in ev_path or "\\" in ev_path
-                    has_extension = "." in ev_path.split("/")[-1] if "/" in ev_path else "." in ev_path
-                    if not has_separator and not has_extension:
-                        valid_evidence.append(ev)
-                        continue
-                    # 检查路径是否存在
-                    full_path = Path(base_dir) / ev_path
-                    if full_path.exists():
-                        valid_evidence.append(ev)
-                    else:
-                        fabricated_paths.append(ev)
-                if len(valid_evidence) < len(evidence):
-                    item["evidence"] = valid_evidence
+                # 提取路径部分：去掉反引号、说明文字，处理 "path:行号" 格式
+                # 证据格式示例：
+                #   `.claude/agents/foo.md` — 说明
+                #   .claude/agents/foo.md:42
+                #   `.claude/agents/foo.md:42-50` — 说明
+                ev_clean = ev.strip().lstrip("`").split("`")[0]  # 去掉反引号包裹
+                ev_path = ev_clean.split(":")[0].strip().split(" ")[0].strip()  # 取路径部分
+                ev_path = ev_path.lstrip("/")  # 去掉开头斜杠
+                if not ev_path or ev_path.startswith("—") or ev_path.startswith("-"):
+                    valid_evidence.append(ev)
+                    continue
+                # 只对看起来像文件路径的 evidence 做存在性检查
+                # 判断依据：包含路径分隔符或有文件扩展名
+                # 纯描述性文字（如"项目中不存在 X"）直接保留，不做路径检查
+                has_separator = "/" in ev_path or "\\" in ev_path
+                has_extension = "." in ev_path.split("/")[-1] if "/" in ev_path else "." in ev_path
+                if not has_separator and not has_extension:
+                    valid_evidence.append(ev)
+                    continue
+                # 检查路径是否存在
+                full_path = Path(base_dir) / ev_path
+                if full_path.exists():
+                    valid_evidence.append(ev)
+                else:
+                    fabricated_paths.append(ev)
+            if len(valid_evidence) < len(evidence):
+                item["evidence"] = valid_evidence
 
         if fabricated_paths:
             issues.append({

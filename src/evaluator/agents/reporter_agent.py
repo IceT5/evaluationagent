@@ -718,18 +718,48 @@ class ReporterAgent(BaseAgent):
         rounds_data = rounds_data or {}
         assembled_data = assembled_data or {}
 
-        # 构建 AI 侧边栏导航（统一用 _to_anchor(domain_name)）
+        # 构建 AI 侧边栏导航（按阶段分组）
         ai_nav_items = ['<li><a href="#ai-overview" class="ai-nav-link" data-section="ai-overview">概览</a></li>']
-        for domain in ai_organized.get("domains", []):
-            domain_name = domain.get("name", "")
-            if domain_name:
-                # 跳过"规范文档"域，由独立的 spec section 处理
-                if '规范文档' in domain_name:
-                    continue
-                anchor = self._to_anchor(domain_name)
-                ai_nav_items.append(
-                    f'<li><a href="#ai-domain-{anchor}" class="ai-nav-link" data-section="ai-domain-{anchor}">{self._escape_html(domain_name)}</a></li>'
-                )
+        phases = ai_organized.get("phases", [])
+        if phases:
+            # New structure: phases → domains
+            for phase in phases:
+                phase_name = phase["name"]
+                phase_anchor = self._to_anchor(phase_name)
+                if phase.get("has_domains"):
+                    # Phase with sub-domains: collapsible group
+                    domain_items = []
+                    for domain in phase.get("domains", []):
+                        domain_name = domain.get("name", "")
+                        if domain_name:
+                            d_anchor = self._to_anchor(domain_name)
+                            domain_items.append(
+                                f'<li><a href="#ai-domain-{d_anchor}" class="ai-nav-link" data-section="ai-domain-{d_anchor}">{self._escape_html(domain_name)}</a></li>'
+                            )
+                    ai_nav_items.append(
+                        f'<li class="nav-phase-group">'
+                        f'<span class="nav-phase-title">{self._escape_html(phase_name)}</span>'
+                        f'<ul class="nav-phase-domains">{"".join(domain_items)}</ul>'
+                        f'</li>'
+                    )
+                else:
+                    # Phase without sub-domains: direct link
+                    ai_nav_items.append(
+                        f'<li class="nav-phase-group">'
+                        f'<a href="#ai-phase-{phase_anchor}" class="ai-nav-link" data-section="ai-phase-{phase_anchor}">{self._escape_html(phase_name)}</a>'
+                        f'</li>'
+                    )
+        else:
+            # Legacy fallback: flat domain list
+            for domain in ai_organized.get("domains", []):
+                domain_name = domain.get("name", "")
+                if domain_name:
+                    if '规范文档' in domain_name:
+                        continue
+                    anchor = self._to_anchor(domain_name)
+                    ai_nav_items.append(
+                        f'<li><a href="#ai-domain-{anchor}" class="ai-nav-link" data-section="ai-domain-{anchor}">{self._escape_html(domain_name)}</a></li>'
+                    )
         ai_nav_items.append(f'<li><a href="#ai-spec" class="ai-nav-link" data-section="ai-spec">{self._escape_html(_AI_SPEC_SECTION_TITLE)}</a></li>')
         ai_nav_items.append('<li><a href="#ai-scores" class="ai-nav-link" data-section="ai-scores">评分与建议</a></li>')
 
@@ -1139,10 +1169,11 @@ class ReporterAgent(BaseAgent):
         '''
 
     def _generate_ai_domain_contents(self, ai_organized: dict, ai_data: dict = None) -> str:
-        """生成域详情（每个域是 section，每个 item 是可折叠 workflow-card）"""
-        domains = ai_organized.get("domains", [])
-        if not domains:
-            return ""
+        """生成域详情（按阶段分组，每个 item 是可折叠 workflow-card）"""
+        phases = ai_organized.get("phases", [])
+        if not phases:
+            # Legacy fallback
+            return self._generate_ai_domain_contents_legacy(ai_organized, ai_data)
 
         # 构建 name → type 查找表
         type_map = {}
@@ -1153,9 +1184,148 @@ class ReporterAgent(BaseAgent):
                 type_map[name] = t
 
         sections = []
+        for phase in phases:
+            phase_name = phase["name"]
+            phase_anchor = self._to_anchor(phase_name)
+
+            if phase.get("has_domains"):
+                # Phase with sub-domains
+                all_cards = []
+                for domain in phase.get("domains", []):
+                    domain_name = domain.get("name", "")
+                    domain_items = domain.get("items", [])
+                    if domain_name:
+                        all_cards.append(f'<h3 class="ai-domain-title" style="margin:20px 0 10px;color:#8b5cf6">{self._escape_html(domain_name)}</h3>')
+                    for item in domain_items:
+                        all_cards.append(self._build_item_card(item, type_map))
+
+                sections.append(f'''
+                <section id="ai-phase-{phase_anchor}" class="section" data-title="{self._escape_html(phase_name)}">
+                    <div class="section-header">
+                        <h2>{self._escape_html(phase_name)} <span style="font-size:14px;color:#a0a0c0">({phase.get('item_count', 0)} items)</span></h2>
+                        <button class="toggle-btn" data-target="ai-phase-{phase_anchor}-content">折叠</button>
+                    </div>
+                    <div id="ai-phase-{phase_anchor}-content" class="section-content">
+                        {"".join(all_cards)}
+                    </div>
+                </section>''')
+            else:
+                # Phase without sub-domains
+                item_cards = [self._build_item_card(item, type_map) for item in phase.get("items", [])]
+
+                sections.append(f'''
+                <section id="ai-phase-{phase_anchor}" class="section" data-title="{self._escape_html(phase_name)}">
+                    <div class="section-header">
+                        <h2>{self._escape_html(phase_name)} <span style="font-size:14px;color:#a0a0c0">({phase.get('item_count', 0)} items)</span></h2>
+                        <button class="toggle-btn" data-target="ai-phase-{phase_anchor}-content">折叠</button>
+                    </div>
+                    <div id="ai-phase-{phase_anchor}-content" class="section-content">
+                        {"".join(item_cards)}
+                    </div>
+                </section>''')
+
+        # 跨域关系
+        cross_links = ai_organized.get("cross_domain_links", [])
+        cross_html = ""
+        if cross_links:
+            cross_html = '<section id="ai-cross-domain" class="section"><div class="section-header"><h2>跨域关系</h2></div><div class="section-content">'
+            for link in cross_links:
+                if isinstance(link, dict):
+                    src = link.get("source", "")
+                    tgt = link.get("target", "")
+                    reason = link.get("reason", "")
+                    cross_html += f'<div class="ai-cross-domain-link">{self._escape_html(src)} &rarr; {self._escape_html(tgt)}: {self._escape_html(reason)}</div>'
+            cross_html += '</div></section>'
+
+        return "\n".join(sections) + cross_html
+
+    def _build_item_card(self, item: dict, type_map: dict) -> str:
+        """构建单个 item 的 workflow-card HTML"""
+        import re as _re
+        item_name = item.get("name", "")
+        item_type = type_map.get(item_name, '')
+        type_label = ""
+        if 'agent' in item_type:
+            type_label = ' <span class="ai-type-label agent">[Agent]</span>'
+        elif 'skill' in item_type:
+            type_label = ' <span class="ai-type-label skill">[Skill]</span>'
+        elif any(kw in item_type for kw in ('tool', 'command', 'plugin')):
+            type_label = ' <span class="ai-type-label tool">[Tool]</span>'
+
+        responsibility = item.get("responsibility", "")
+        boundary = item.get("boundary", "")
+        detail_md = item.get("detail_markdown", "")
+        call_relations = item.get("call_relations", "")
+        issues = item.get("issues", [])
+        evidence = item.get("evidence", [])
+
+        # header 摘要
+        resp_preview = self._escape_html(responsibility[:80] + ("..." if len(responsibility) > 80 else ""))
+        issue_badge = ""
+        if issues:
+            critical = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "critical")
+            major = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "major")
+            minor = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "minor")
+            if critical:
+                issue_badge += f'<span class="ai-issue-badge critical" style="margin-left:6px">C:{critical}</span>'
+            if major:
+                issue_badge += f'<span class="ai-issue-badge major" style="margin-left:4px">M:{major}</span>'
+            if minor:
+                issue_badge += f'<span class="ai-issue-badge minor" style="margin-left:4px">m:{minor}</span>'
+
+        body_parts = []
+        if responsibility:
+            body_parts.append(f'<p><strong>职责：</strong>{self._escape_html(responsibility)}</p>')
+        if boundary:
+            body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
+        if detail_md:
+            body_parts.append(f'<p><strong>详细分析：</strong></p><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
+        if call_relations:
+            body_parts.append(f'<p><strong>调用关系：</strong></p><div class="ai-call-relations">{self._md_to_html(call_relations)}</div>')
+        if issues:
+            issue_lines = []
+            for issue in issues:
+                if isinstance(issue, dict):
+                    sev = issue.get("severity", "minor").lower()
+                    desc = _re.sub(r'`([^`]+)`', r'<code>\1</code>', self._escape_html(issue.get("description", "")))
+                    issue_lines.append(f'<div style="margin:4px 0"><span class="ai-issue-badge {sev}">{sev}</span> {desc}</div>')
+            body_parts.append('<div class="ai-issues"><strong>问题点：</strong>' + "".join(issue_lines) + '</div>')
+        if evidence:
+            ev_items = "".join(f'<li>{self._escape_html(ev)}</li>' for ev in evidence if isinstance(ev, str))
+            body_parts.append(f'<p><strong>证据：</strong></p><ul class="ai-evidence-list">{ev_items}</ul>')
+
+        item_id = f"ai-item-{self._to_anchor(item_name)}"
+        return f'''
+        <div class="workflow-card" id="{item_id}">
+            <div class="workflow-card-header">
+                <h5 style="margin:0;font-size:14px">{self._escape_html(item_name)}{type_label}</h5>
+                <div class="meta">
+                    <span class="meta-item" style="font-size:12px;color:#a0a0c0">{resp_preview}</span>
+                    {issue_badge}
+                    <span class="toggle-hint">点击展开详情</span>
+                </div>
+            </div>
+            <div class="workflow-card-body collapsed">
+                {"".join(body_parts)}
+            </div>
+        </div>'''
+
+    def _generate_ai_domain_contents_legacy(self, ai_organized: dict, ai_data: dict = None) -> str:
+        """Legacy: 旧 domains 结构的域详情渲染（向后兼容）"""
+        domains = ai_organized.get("domains", [])
+        if not domains:
+            return ""
+
+        type_map = {}
+        for it in (ai_data or {}).get("items", []):
+            name = it.get("name", "")
+            t = it.get("type", "")
+            if name and t:
+                type_map[name] = t
+
+        sections = []
         for domain in domains:
             domain_name = domain.get("name", "未命名域")
-            # 跳过"规范文档"域，由独立的 spec section 处理
             if '规范文档' in domain_name:
                 continue
             items = domain.get("items", [])
@@ -1163,75 +1333,7 @@ class ReporterAgent(BaseAgent):
                 continue
 
             anchor = self._to_anchor(domain_name)
-            item_cards = []
-            for item in items:
-                item_name = item.get("name", "")
-                # 类型标签
-                item_type = type_map.get(item_name, '')
-                type_label = ""
-                if 'agent' in item_type:
-                    type_label = ' <span class="ai-type-label agent">[Agent]</span>'
-                elif 'skill' in item_type:
-                    type_label = ' <span class="ai-type-label skill">[Skill]</span>'
-                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
-                    type_label = ' <span class="ai-type-label tool">[Tool]</span>'
-                responsibility = item.get("responsibility", "")
-                boundary = item.get("boundary", "")
-                detail_md = item.get("detail_markdown", "")
-                call_relations = item.get("call_relations", "")
-                issues = item.get("issues", [])
-                evidence = item.get("evidence", [])
-
-                # header 摘要：职责前80字 + 问题数 badge
-                resp_preview = self._escape_html(responsibility[:80] + ("..." if len(responsibility) > 80 else ""))
-                issue_badge = ""
-                if issues:
-                    critical = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "critical")
-                    major = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "major")
-                    minor = sum(1 for i in issues if isinstance(i, dict) and i.get("severity") == "minor")
-                    if critical:
-                        issue_badge += f'<span class="ai-issue-badge critical" style="margin-left:6px">C:{critical}</span>'
-                    if major:
-                        issue_badge += f'<span class="ai-issue-badge major" style="margin-left:4px">M:{major}</span>'
-                    if minor:
-                        issue_badge += f'<span class="ai-issue-badge minor" style="margin-left:4px">m:{minor}</span>'
-
-                body_parts = []
-                if responsibility:
-                    body_parts.append(f'<p><strong>职责：</strong>{self._escape_html(responsibility)}</p>')
-                if boundary:
-                    body_parts.append(f'<p><strong>边界：</strong>{self._escape_html(boundary)}</p>')
-                if detail_md:
-                    body_parts.append(f'<p><strong>详细分析：</strong></p><div class="ai-detail-content">{self._md_to_html(detail_md)}</div>')
-                if call_relations:
-                    body_parts.append(f'<p><strong>调用关系：</strong></p><div class="ai-call-relations">{self._md_to_html(call_relations)}</div>')
-                if issues:
-                    issue_lines = []
-                    for issue in issues:
-                        if isinstance(issue, dict):
-                            sev = issue.get("severity", "minor").lower()
-                            desc = re.sub(r'`([^`]+)`', r'<code>\1</code>', self._escape_html(issue.get("description", "")))
-                            issue_lines.append(f'<div style="margin:4px 0"><span class="ai-issue-badge {sev}">{sev}</span> {desc}</div>')
-                    body_parts.append('<div class="ai-issues"><strong>问题点：</strong>' + "".join(issue_lines) + '</div>')
-                if evidence:
-                    ev_items = "".join(f'<li>{self._escape_html(ev)}</li>' for ev in evidence if isinstance(ev, str))
-                    body_parts.append(f'<p><strong>证据：</strong></p><ul class="ai-evidence-list">{ev_items}</ul>')
-
-                item_id = f"ai-item-{self._to_anchor(item_name)}"
-                item_cards.append(f'''
-                <div class="workflow-card" id="{item_id}">
-                    <div class="workflow-card-header">
-                        <h5 style="margin:0;font-size:14px">{self._escape_html(item_name)}{type_label}</h5>
-                        <div class="meta">
-                            <span class="meta-item" style="font-size:12px;color:#a0a0c0">{resp_preview}</span>
-                            {issue_badge}
-                            <span class="toggle-hint">点击展开详情</span>
-                        </div>
-                    </div>
-                    <div class="workflow-card-body collapsed">
-                        {"".join(body_parts)}
-                    </div>
-                </div>''')
+            item_cards = [self._build_item_card(item, type_map) for item in items]
 
             sections.append(f'''
             <section id="ai-domain-{anchor}" class="section" data-title="{self._escape_html(domain_name)}">
@@ -2231,10 +2333,17 @@ class ReporterAgent(BaseAgent):
     def _generate_js(self, architecture_data: dict, workflow_details: dict, statistics: dict, workflow_jobs: dict, ai_summary: dict | None = None, ai_organized: dict | None = None, ai_structural: dict | None = None) -> str:
         """生成 JavaScript 脚本"""
         ai_scores = (ai_summary or {}).get("scores", {})
-        # 域柱状图数据
-        domains = (ai_organized or {}).get("domains", [])
-        domain_labels = [d.get("name", "") for d in domains]
-        domain_counts = [len(d.get("items", [])) for d in domains]
+        # 域/阶段柱状图数据（兼容 phases 和 domains 两种结构）
+        _org = ai_organized or {}
+        if _org.get("phases"):
+            # New structure: phases
+            domain_labels = [p.get("name", "") for p in _org["phases"]]
+            domain_counts = [p.get("item_count", 0) for p in _org["phases"]]
+        else:
+            # Legacy: domains
+            _domains = _org.get("domains", [])
+            domain_labels = [d.get("name", "") for d in _domains]
+            domain_counts = [len(d.get("items", [])) for d in _domains]
         return f'''
         const architectureData = {json.dumps(architecture_data, ensure_ascii=False)};
         const workflowDetails = {json.dumps(workflow_details, ensure_ascii=False)};
