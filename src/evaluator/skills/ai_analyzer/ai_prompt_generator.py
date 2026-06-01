@@ -35,6 +35,19 @@ AI_SYSTEM_PROMPT = """你是 AI 工程化分析专家，负责分析项目中的
 
 BATCH_TOKEN_BUDGET = 108_000  # 单批次 item 预算 (tokens * 4 ≈ chars)
 
+# 软件工程阶段定义（Level 1 固定枚举）
+PHASE_DEFINITIONS = [
+    ("需求分析", "需求收集、分析、拆解相关"),
+    ("架构设计", "系统架构、模块设计、技术选型相关"),
+    ("代码开发与检视", "编码实现、代码审查、重构优化等开发与检视活动"),
+    ("编译构建", "编译、构建、打包相关"),
+    ("CI测试", "持续集成、自动化测试、质量验证相关"),
+    ("文档管理", "文档编写、维护、规范制定相关"),
+    ("发布部署", "发布、部署、配置、服务管理相关"),
+    ("项目管理", "项目协作、Issue/PR 管理、贡献规范等项目管理活动"),
+    ("其他", "无法归入以上阶段的 item，需说明无法归类的原因"),
+]
+
 
 def generate_ai_prompts(ai_data: Dict, output_dir: str) -> Dict[str, Any]:
     """生成 AI 分析所需的全部 prompt
@@ -162,10 +175,16 @@ def _generate_round_0(items: List[Dict], relationships: Dict, project_name: str)
 
 
 def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str) -> str:
-    """Round 1: 功能域划分"""
+    """Round 1: 功能域划分（两层结构：阶段 + 域）"""
+    # Filter: exclude spec_doc and rule types
+    non_spec = [
+        i for i in items
+        if i.get("type") != "spec_doc" and not i.get("type", "").endswith("_rule")
+    ]
+
     # Build item summary list
     summaries = []
-    for item in items:
+    for item in non_spec:
         parts = [f"- **{item['name']}** ({item.get('type', 'unknown')}): {item.get('description', 'N/A')}"]
         if item.get("tools"):
             parts.append(f"  工具: {', '.join(item['tools'])}")
@@ -178,7 +197,7 @@ def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str)
     pair_lines = [f"- {p['from']} → {p['to']} ({p['type']})" for p in all_pairs]
     pair_text = "\n".join(pair_lines) if pair_lines else "无调用关系"
 
-    # Spec constraint summary
+    # Spec constraint summary (still include for context, even though spec is excluded from domain division)
     spec_docs = [i for i in items if i.get("type") == "spec_doc"]
     constraint_parts = []
     for sd in spec_docs:
@@ -190,13 +209,17 @@ def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str)
     constraint_section = ""
     if constraint_text:
         constraint_section = f"""
-## 规范文档约束摘要
+## 规范文档约束摘要（仅供参考，规范文档不参与域划分）
 {constraint_text}
 """
 
-    return f"""# AI 工程化分析 - Round 1: 功能域划分
+    # Phase definitions table
+    phase_table = "| 阶段 | 说明 |\n|------|------|\n"
+    phase_table += "\n".join(f"| {name} | {desc} |" for name, desc in PHASE_DEFINITIONS)
 
-## 全量 Item 摘要清单
+    return f"""# AI 工程化分析 - Round 1: 功能域划分（两层结构）
+
+## 全量 Item 摘要清单（{len(non_spec)} 个，含 agent/skill/tool 等类型，不含规范文档）
 {item_list}
 
 ## 调用关系（逐条）
@@ -204,18 +227,44 @@ def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str)
 {constraint_section}
 ---
 
-请根据以上清单和调用关系，将所有 item 划分为功能域。
+## Level 1: 软件工程阶段（固定枚举）
 
-输出要求：
-1. 先输出功能域划分表格（| 域名 | 包含 items | 说明 |）
-2. 再输出每个域的展开说明
+{phase_table}
 
-约束：
-- 每个 item 只能属于一个域
+---
+
+请根据以上清单和调用关系，将所有 item 进行两层划分（阶段 → 域）。
+
+## 两层划分规则
+
+1. 每个 item 归入一个 (阶段, 域) 组合，item 有且仅属于一个阶段
+2. 阶段下 ≥3 个 item 时，按职责划分为多个域
+3. 阶段下 <3 个 item 时，跳过域划分，直接列出 items
+4. 没有覆盖的阶段显式标注"该项目未涉及此阶段的 AI 工具"
+5. 跨域 item 用 † 标注，在跨域列写明关联的阶段/域（格式：↔ 阶段/域）
+
+## 跨域归属判定（B2 原则）
+
+按 item 工作流中**大部分步骤所在场景**确定主归属，其余涉及的阶段/域标记为跨域关联。
+
+## 输出要求
+
+1. 先输出两层划分表格：`| 阶段 | 域名 | 包含 items | 跨域 | 说明 |`
+   - 对于跨域 item，在"包含 items"列中 item 名称后标注 †，在"跨域"列填写关联的阶段/域
+2. 再输出每个有域的阶段中各域的展开说明
+3. 末尾输出校验：
+   ```
+   阶段覆盖：X/9 个阶段有 item 覆盖
+   已划分 N 个 item / 扫描总计 M 个
+   ```
+   N ≠ M 则必须补全后再继续
+
+## 约束
+
 - 不得遗漏任何 item
-- 域数量 2-8 个
-- 域划分仅基于上方列出的 item 和调用关系，不要基于常识猜测
+- 域划分仅基于上方列出的 item 和调用关系
 - 不得编造未列出的 item 或调用关系
+- 仅使用上方阶段枚举表中的阶段名称
 """
 
 
@@ -225,7 +274,7 @@ def _generate_round_2() -> str:
 
 请将 Round 1 的功能域划分转换为 JSON 格式。
 
-这是格式转换，不是重新设计。禁止合并域、重命名域、重新分类。
+这是格式转换，不是重新设计。禁止合并域、重命名域、重新分类、改变阶段归属。
 
 【强制要求】必须且只能使用以下 HTML 注释标记包裹 JSON，禁止使用 ```json 代码块：
 <!-- AI_DOMAIN_JSON
@@ -238,17 +287,41 @@ JSON 结构：
   "domains": [
     {
       "id": "domain-xxx",
+      "phase": "阶段名",
       "name": "域名称",
       "items": [
-        {"name": "item-name", "type": "agent|skill|config|spec_doc", "description": "..."}
+        {"name": "item-name", "type": "agent|skill|tool", "description": "..."}
       ]
     }
+  ],
+  "ungrouped_phases": [
+    {
+      "phase": "阶段名",
+      "reason": "本阶段 item 较少，未做进一步域划分",
+      "items": [
+        {"name": "item-name", "type": "agent|skill|tool", "description": "..."}
+      ]
+    }
+  ],
+  "empty_phases": [
+    {"phase": "阶段名", "reason": "该项目未涉及此阶段的 AI 工具"}
+  ],
+  "cross_domain_items": [
+    {"name": "item-name", "primary": "阶段/域名", "secondary": "阶段/域名", "reason": "判定理由"}
   ],
   "cross_domain_links": [
     {"source": "domain-a", "target": "domain-b", "reason": "..."}
   ]
 }
 AI_DOMAIN_JSON -->
+
+规则：
+1. domains：Round 1 中有子域的阶段，每个域必须保留 phase 字段
+2. ungrouped_phases：Round 1 中未划分子域的阶段，直接放 items
+3. empty_phases：Round 1 中标注为空的所有阶段
+4. cross_domain_items：Round 1 中标注 † 的跨域 item，primary 是主归属，secondary 是跨域关联
+5. cross_domain_links：域间调用关系
+6. 跨域 item 在 domains 的 items 中仍需出现（归属主域），同时在 cross_domain_items 中重复记录
 
 注意：只输出上述标记包裹的 JSON，不要输出任何其他内容。
 """
@@ -457,7 +530,8 @@ def _normal_item_output_format() -> str:
 - 与其他 item 的交互细节
 - 工程质量观察
 - 潜在风险或改进空间
-不限篇幅，按实际分析深度输出]
+不限篇幅，按实际分析深度输出
+禁止：不要逐步复述工作流步骤或列举所有配置参数，应提炼核心洞察]
 
 ### 调用关系
 - **调用**：[列出该 item 调用的其他 item，如无则写"无"]
