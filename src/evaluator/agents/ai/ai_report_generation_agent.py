@@ -187,7 +187,7 @@ class AIReportGenerationAgent(BaseAgent):
         return len(re.findall(r'^## ', text, re.MULTILINE))
 
     def _build_domain_section(self, organized: Dict, section_num: int = 6, ai_data: Dict = None) -> str:
-        """构建域划分章节（含阶段列、跨域 Item 清单、空阶段）"""
+        """构建域划分章节（含阶段列、跨阶段/域 Item 清单、空阶段）"""
         phases = organized.get("phases", [])
         if not phases:
             # Fallback: try legacy domains structure for backward compatibility
@@ -225,8 +225,8 @@ class AIReportGenerationAgent(BaseAgent):
         # Cross-domain items
         cross_items = organized.get("cross_domain_items", [])
         if cross_items:
-            lines.append(f"### {section_num}.1 跨域 Item 清单\n")
-            lines.append("| Item | 主归属 | 跨域关联 | 判定理由 |")
+            lines.append(f"### {section_num}.1 跨阶段/域 Item 清单\n")
+            lines.append("| Item | 主归属 | 跨阶段/域关联 | 判定理由 |")
             lines.append("|------|--------|---------|---------|")
             for ci in cross_items:
                 lines.append(f"| {ci.get('name', '')} | {ci.get('primary', '')} | {ci.get('secondary', '')} | {ci.get('reason', '')} |")
@@ -243,7 +243,7 @@ class AIReportGenerationAgent(BaseAgent):
         # Cross-domain links
         links = organized.get("cross_domain_links", [])
         if links:
-            lines.append(f"### {section_num}.3 跨域关系\n")
+            lines.append(f"### {section_num}.3 域间调用关系\n")
             for link in links:
                 lines.append(f"- {link.get('source', '')} → {link.get('target', '')}: {link.get('reason', '')}")
             lines.append("")
@@ -399,7 +399,7 @@ class AIReportGenerationAgent(BaseAgent):
         for name, phase_name in item_phase_map.items():
             phase_items.setdefault(phase_name, []).append(name)
 
-        lines = [f"## {section_num}. 调用关系可视化\n"]
+        lines = [f"## {section_num}. 调用关系图\n"]
         lines.append("```mermaid")
         lines.append("graph TD")
 
@@ -421,7 +421,7 @@ class AIReportGenerationAgent(BaseAgent):
             src_phase = item_phase_map.get(pair.get("from", ""))
             tgt_phase = item_phase_map.get(pair.get("to", ""))
             if src_phase and tgt_phase and src_phase != tgt_phase:
-                lines.append(f"    {src} -.->|跨域| {tgt}")
+                lines.append(f"    {src} -.->|跨阶段/域| {tgt}")
             else:
                 lines.append(f"    {src} --> {tgt}")
 
@@ -429,7 +429,7 @@ class AIReportGenerationAgent(BaseAgent):
         return "\n".join(lines)
 
     def _build_cross_domain_analysis(self, organized: Dict, structural: Dict, section_num: int) -> str:
-        """构建跨域模式与孤立 Item 分析章节"""
+        """构建跨阶段/域模式与孤立 Item 分析章节"""
         cross_items = organized.get("cross_domain_items", [])
         isolated = structural.get("isolated_items", [])
 
@@ -437,12 +437,12 @@ class AIReportGenerationAgent(BaseAgent):
             return ""
 
         prefix = f"{section_num}. " if section_num else ""
-        lines = [f"## {prefix}跨域模式与孤立 Item 分析\n"]
+        lines = [f"## {prefix}跨阶段/域模式与孤立 Item 分析\n"]
 
-        # Cross-domain items
+        # Cross-phase/domain items
         if cross_items:
-            lines.append(f"### {section_num}.1 跨域 Item\n")
-            lines.append("| Item | 主归属 | 跨域关联 |")
+            lines.append(f"### {section_num}.1 跨阶段/域 Item\n")
+            lines.append("| Item | 主归属 | 跨阶段/域关联 |")
             lines.append("|------|--------|---------|")
             for ci in cross_items:
                 lines.append(f"| {ci.get('name', '')} | {ci.get('primary', '')} | {ci.get('secondary', '')} |")
@@ -507,39 +507,39 @@ class AIReportGenerationAgent(BaseAgent):
         """渲染单个 item 的详情（职责/边界/详细分析/调用关系/问题点/证据）"""
         lines = []
         if item.get("responsibility"):
-            lines.append("##### 职责\n")
+            lines.append("**职责**\n")
             lines.append(item["responsibility"])
             lines.append("")
 
         if item.get("boundary"):
-            lines.append("##### 边界\n")
+            lines.append("**边界**\n")
             lines.append(item["boundary"])
             lines.append("")
 
         if item.get("detail_markdown"):
-            lines.append("##### 详细分析\n")
+            lines.append("**详细分析**\n")
             lines.append(item["detail_markdown"])
             lines.append("")
 
         if item.get("call_relations"):
-            lines.append("##### 调用关系\n")
+            lines.append("**调用关系**\n")
             lines.append(item["call_relations"])
             lines.append("")
 
         issues = item.get("issues", [])
         if issues:
-            lines.append("##### 问题点\n")
+            lines.append("**问题点**\n")
             for issue in issues:
                 sev = issue.get("severity", "")
                 desc = issue.get("description", "")
                 lines.append(f"- **[{sev.title()}]** {desc}")
             lines.append("")
         elif item.get("responsibility"):
-            lines.append("##### 问题点\n无明显问题\n")
+            lines.append("**问题点**\n无明显问题\n")
 
         evidence = item.get("evidence", [])
         if evidence:
-            lines.append("##### 证据\n")
+            lines.append("**证据**\n")
             for ev in evidence:
                 lines.append(f"- {ev}")
             lines.append("")

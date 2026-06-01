@@ -727,18 +727,18 @@ class ReporterAgent(BaseAgent):
                 phase_name = phase["name"]
                 phase_anchor = self._to_anchor(phase_name)
                 if phase.get("has_domains"):
-                    # Phase with sub-domains: collapsible group
+                    # Phase with sub-domains: phase link + domain sub-links
                     domain_items = []
                     for domain in phase.get("domains", []):
                         domain_name = domain.get("name", "")
                         if domain_name:
                             d_anchor = self._to_anchor(domain_name)
                             domain_items.append(
-                                f'<li><a href="#ai-domain-{d_anchor}" class="ai-nav-link" data-section="ai-domain-{d_anchor}">{self._escape_html(domain_name)}</a></li>'
+                                f'<li><a href="#ai-phase-{phase_anchor}" class="ai-nav-link" data-section="ai-phase-{phase_anchor}">{self._escape_html(domain_name)}</a></li>'
                             )
                     ai_nav_items.append(
                         f'<li class="nav-phase-group">'
-                        f'<span class="nav-phase-title">{self._escape_html(phase_name)}</span>'
+                        f'<a href="#ai-phase-{phase_anchor}" class="ai-nav-link nav-phase-title" data-section="ai-phase-{phase_anchor}">{self._escape_html(phase_name)}</a>'
                         f'<ul class="nav-phase-domains">{"".join(domain_items)}</ul>'
                         f'</li>'
                     )
@@ -774,6 +774,7 @@ class ReporterAgent(BaseAgent):
                 break
 
         stats_html = self._generate_ai_stats_html(ai_organized, ai_summary, ai_data, ai_structural)
+        call_graph_html = self._generate_ai_call_graph_html(ai_organized, ai_data)
         domain_html = self._generate_ai_domain_contents(ai_organized, ai_data)
         spec_html = self._generate_ai_spec_section(assembled_data, ai_data)
         summary_html = self._generate_ai_summary_html(ai_summary, ai_structural)
@@ -807,6 +808,7 @@ class ReporterAgent(BaseAgent):
                     {stats_html}
                 </div>
             </section>
+            {call_graph_html}
             {domain_html}
             {spec_html}
             <section id="ai-scores" class="section" data-title="评分与建议">
@@ -820,6 +822,8 @@ class ReporterAgent(BaseAgent):
             </section>
         </main>
     </div>
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+    <script>mermaid.initialize({{startOnLoad:true,theme:'dark'}});</script>
 </div><!-- /tab-ai -->'''
 
     # 已被 4 色卡取代、需从 Round 0 文本中过滤掉的标题关键词
@@ -1210,6 +1214,67 @@ class ReporterAgent(BaseAgent):
         }})();
         </script>
         '''
+
+    def _generate_ai_call_graph_html(self, ai_organized: dict, ai_data: dict) -> str:
+        """生成调用关系图 HTML section（Mermaid 渲染）"""
+        relationships = ai_data.get("relationships", {})
+        all_pairs = relationships.get("all_pairs", [])
+        phases = ai_organized.get("phases", [])
+        if not all_pairs or not phases:
+            return ""
+
+        # Build name → phase mapping
+        item_phase_map = {}
+        for phase in phases:
+            if phase.get("has_domains"):
+                for domain in phase.get("domains", []):
+                    for item in domain.get("items", []):
+                        item_phase_map[item["name"]] = phase["name"]
+            else:
+                for item in phase.get("items", []):
+                    item_phase_map[item["name"]] = phase["name"]
+
+        # Group items by phase
+        phase_items: dict = {}
+        for name, phase_name in item_phase_map.items():
+            phase_items.setdefault(phase_name, []).append(name)
+
+        # Build Mermaid code
+        mermaid_lines = ["graph TD"]
+        for phase_name, item_names in phase_items.items():
+            safe_phase = phase_name.replace(" ", "_").replace("/", "_")
+            mermaid_lines.append(f'    subgraph "{phase_name}"')
+            for item_name in item_names:
+                safe_id = item_name.replace("-", "_").replace(" ", "_")
+                mermaid_lines.append(f'        {safe_id}["{item_name}"]')
+            mermaid_lines.append("    end")
+
+        for pair in all_pairs:
+            src = pair.get("from", "").replace("-", "_").replace(" ", "_")
+            tgt = pair.get("to", "").replace("-", "_").replace(" ", "_")
+            if not src or not tgt:
+                continue
+            src_phase = item_phase_map.get(pair.get("from", ""))
+            tgt_phase = item_phase_map.get(pair.get("to", ""))
+            if src_phase and tgt_phase and src_phase != tgt_phase:
+                mermaid_lines.append(f"    {src} -.->|跨阶段/域| {tgt}")
+            else:
+                mermaid_lines.append(f"    {src} --> {tgt}")
+
+        mermaid_code = "\n".join(mermaid_lines)
+
+        return f'''
+        <section id="ai-call-graph" class="section" data-title="调用关系图">
+            <div class="section-header">
+                <h2>调用关系图</h2>
+                <button class="toggle-btn" data-target="ai-call-graph-content">折叠</button>
+            </div>
+            <div id="ai-call-graph-content" class="section-content">
+                <div class="mermaid">
+{mermaid_code}
+                </div>
+            </div>
+        </section>'''
 
     def _generate_ai_domain_contents(self, ai_organized: dict, ai_data: dict = None) -> str:
         """生成域详情（按阶段分组，每个 item 是可折叠 workflow-card）"""
