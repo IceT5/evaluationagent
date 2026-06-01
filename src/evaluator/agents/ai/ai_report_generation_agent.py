@@ -54,13 +54,19 @@ class AIReportGenerationAgent(BaseAgent):
         if rel_supplement:
             sections.append(rel_supplement)
 
-        # Domain division (from organized data)
+        # Domain division table (with phase column + cross-domain items + empty phases)
         domain_section = self._build_domain_section(organized, next_num, ai_data)
         if domain_section:
             sections.append(domain_section)
             next_num += 1
 
-        # Detailed analysis by domain
+        # Call relationship visualization (Mermaid graph)
+        call_graph_section = self._build_call_graph_section(organized, ai_data, next_num)
+        if call_graph_section:
+            sections.append(call_graph_section)
+            next_num += 1
+
+        # Detailed analysis by phase → domain
         detail_sections, next_num = self._build_detail_sections(organized, next_num, ai_data)
         sections.extend(detail_sections)
 
@@ -74,6 +80,14 @@ class AIReportGenerationAgent(BaseAgent):
         summary_section = self._build_summary_section(summary, next_num)
         if summary_section:
             sections.append(summary_section)
+            next_num += 1
+
+        # Cross-domain patterns & isolated items analysis
+        cross_analysis = self._build_cross_domain_analysis(
+            organized, state.get("ai_structural_features") or {}, next_num
+        )
+        if cross_analysis:
+            sections.append(cross_analysis)
 
         report_md = "\n\n".join(sections)
 
@@ -173,51 +187,63 @@ class AIReportGenerationAgent(BaseAgent):
         return len(re.findall(r'^## ', text, re.MULTILINE))
 
     def _build_domain_section(self, organized: Dict, section_num: int = 6, ai_data: Dict = None) -> str:
-        """构建域划分章节"""
-        domains = organized.get("domains", [])
-        if not domains:
-            return ""
+        """构建域划分章节（含阶段列、跨域 Item 清单、空阶段）"""
+        phases = organized.get("phases", [])
+        if not phases:
+            # Fallback: try legacy domains structure for backward compatibility
+            domains = organized.get("domains", [])
+            if not domains:
+                return ""
+            return self._build_domain_section_legacy(organized, section_num, ai_data)
 
         # 构建 name → type 查找表
-        type_map = {}
-        for it in (ai_data or {}).get("items", []):
-            name = it.get("name", "")
-            t = it.get("type", "")
-            if name and t:
-                type_map[name] = t
+        type_map = self._build_type_map(ai_data)
 
         lines = [f"## {section_num}. 功能域划分\n"]
-        lines.append("| 域名 | Item 数量 | 说明 |")
-        lines.append("|------|----------|------|")
+        lines.append("| 阶段 | 域名 | Item 数量 | 说明 |")
+        lines.append("|------|------|----------|------|")
 
-        for domain in domains:
-            name = domain.get("name", "")
-            # 跳过"规范文档"域，由 _build_spec_section 独立处理
-            if '规范文档' in name:
-                continue
-            count = domain.get("item_count", 0)
-            items_desc_parts = []
-            for i in domain.get("items", [])[:5]:
-                item_type = type_map.get(i["name"], '')
-                if 'agent' in item_type:
-                    items_desc_parts.append(f"{i['name']} [Agent]")
-                elif 'skill' in item_type:
-                    items_desc_parts.append(f"{i['name']} [Skill]")
-                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
-                    items_desc_parts.append(f"{i['name']} [Tool]")
-                else:
-                    items_desc_parts.append(i["name"])
-            items_desc = ", ".join(items_desc_parts)
-            if count > 5:
-                items_desc += f" ...等{count}个"
-            lines.append(f"| {name} | {count} | {items_desc} |")
+        for phase in phases:
+            phase_name = phase["name"]
+
+            if phase["has_domains"]:
+                first = True
+                for domain in phase["domains"]:
+                    domain_name = domain["name"]
+                    count = domain["item_count"]
+                    items_desc = self._build_items_desc(domain["items"], type_map)
+                    stage_cell = phase_name if first else ""
+                    lines.append(f"| {stage_cell} | {domain_name} | {count} | {items_desc} |")
+                    first = False
+            else:
+                count = phase["item_count"]
+                items_desc = self._build_items_desc(phase.get("items", []), type_map)
+                lines.append(f"| {phase_name} | （未划分子域） | {count} | {items_desc} |")
 
         lines.append("")
+
+        # Cross-domain items
+        cross_items = organized.get("cross_domain_items", [])
+        if cross_items:
+            lines.append(f"### {section_num}.1 跨域 Item 清单\n")
+            lines.append("| Item | 主归属 | 跨域关联 | 判定理由 |")
+            lines.append("|------|--------|---------|---------|")
+            for ci in cross_items:
+                lines.append(f"| {ci.get('name', '')} | {ci.get('primary', '')} | {ci.get('secondary', '')} | {ci.get('reason', '')} |")
+            lines.append("")
+
+        # Empty phases
+        empty = organized.get("empty_phases", [])
+        if empty:
+            lines.append(f"### {section_num}.2 未覆盖阶段\n")
+            for ep in empty:
+                lines.append(f"- {ep['name']}：{ep['reason']}")
+            lines.append("")
 
         # Cross-domain links
         links = organized.get("cross_domain_links", [])
         if links:
-            lines.append(f"### {section_num}.1 跨域关系\n")
+            lines.append(f"### {section_num}.3 跨域关系\n")
             for link in links:
                 lines.append(f"- {link.get('source', '')} → {link.get('target', '')}: {link.get('reason', '')}")
             lines.append("")
@@ -225,89 +251,48 @@ class AIReportGenerationAgent(BaseAgent):
         return "\n".join(lines)
 
     def _build_detail_sections(self, organized: Dict, start_num: int = 7, ai_data: Dict = None):
-        """构建各域详细分析（完全从 summary_cards 结构化字段渲染）"""
-        # 构建 name → type 查找表
-        type_map = {}
-        for it in (ai_data or {}).get("items", []):
-            name = it.get("name", "")
-            t = it.get("type", "")
-            if name and t:
-                type_map[name] = t
+        """构建各阶段/域详细分析（按 phase → domain → item 层级）"""
+        type_map = self._build_type_map(ai_data)
+        phases = organized.get("phases", [])
+
+        # Fallback: legacy domains structure
+        if not phases:
+            domains = organized.get("domains", [])
+            if not domains:
+                return [], start_num
+            return self._build_detail_sections_legacy(organized, start_num, ai_data)
 
         sections = []
         section_num = start_num
-        for domain in organized.get("domains", []):
-            # 跳过"规范文档"域，由 _build_spec_section 独立处理
-            if '规范文档' in domain.get('name', ''):
-                continue
-            lines = [f"## {section_num}. {domain.get('name', '未命名域')}\n"]
-            item_num = 1
-            for item in domain.get("items", []):
-                item_type = type_map.get(item['name'], '')
-                if 'agent' in item_type:
-                    label = " [Agent]"
-                elif 'skill' in item_type:
-                    label = " [Skill]"
-                elif 'tool' in item_type or 'command' in item_type or 'plugin' in item_type:
-                    label = " [Tool]"
-                elif item_type == 'spec_doc':
-                    label = " [规范文档]"
-                else:
-                    label = ""
-                lines.append(f"### {section_num}.{item_num} {item['name']}{label}\n")
-                item_num += 1
 
-                if item.get("responsibility"):
-                    lines.append("#### 职责\n")
-                    lines.append(item["responsibility"])
-                    lines.append("")
+        for phase in phases:
+            phase_name = phase["name"]
+            lines = [f"## {section_num}. {phase_name}\n"]
 
-                if item.get("boundary"):
-                    lines.append("#### 边界\n")
-                    lines.append(item["boundary"])
-                    lines.append("")
-
-                if item.get("detail_markdown"):
-                    lines.append("#### 详细分析\n")
-                    lines.append(item["detail_markdown"])
-                    lines.append("")
-
-                if item.get("call_relations"):
-                    lines.append("#### 调用关系\n")
-                    lines.append(item["call_relations"])
-                    lines.append("")
-
-                issues = item.get("issues", [])
-                if issues:
-                    lines.append("#### 问题点\n")
-                    for issue in issues:
-                        sev = issue.get("severity", "")
-                        desc = issue.get("description", "")
-                        lines.append(f"- **[{sev.title()}]** {desc}")
-                    lines.append("")
-                elif item.get("responsibility"):
-                    lines.append("#### 问题点\n无明显问题\n")
-
-                evidence = item.get("evidence", [])
-                if evidence:
-                    lines.append("#### 证据\n")
-                    for ev in evidence:
-                        lines.append(f"- {ev}")
-                    lines.append("")
-
-                # 若 item 无任何实质内容，降级展示 description 作为兜底
-                has_content = any([
-                    item.get("responsibility"), item.get("boundary"),
-                    item.get("detail_markdown"), item.get("call_relations"),
-                    issues, evidence,
-                ])
-                if not has_content and item.get("description"):
-                    lines.append(f"> *（批次分析内容暂缺，item 说明：{item['description']}）*\n")
-                elif not has_content:
-                    lines.append("> *（批次分析内容暂缺）*\n")
+            if phase["has_domains"]:
+                # Has sub-domains: ## phase → ### domain → #### item → ##### sub-sections
+                domain_num = 1
+                for domain in phase["domains"]:
+                    lines.append(f"### {section_num}.{domain_num} {domain['name']}\n")
+                    item_num = 1
+                    for item in domain["items"]:
+                        label = self._get_type_label(item["name"], type_map)
+                        lines.append(f"#### {section_num}.{domain_num}.{item_num} {item['name']}{label}\n")
+                        lines.extend(self._render_item_body(item))
+                        item_num += 1
+                    domain_num += 1
+            else:
+                # No sub-domains: ## phase → #### item (skip ### level)
+                item_num = 1
+                for item in phase.get("items", []):
+                    label = self._get_type_label(item["name"], type_map)
+                    lines.append(f"#### {section_num}.{item_num} {item['name']}{label}\n")
+                    lines.extend(self._render_item_body(item))
+                    item_num += 1
 
             sections.append("\n".join(lines))
             section_num += 1
+
         return sections, section_num
 
     def _build_summary_section(self, summary: Dict, section_num: int = 0) -> str:
@@ -387,73 +372,295 @@ class AIReportGenerationAgent(BaseAgent):
 
         return "\n".join(lines)
 
-    def _build_structural_section(self, structural: Dict, ai_data: Dict, section_num: int = 0) -> str:
-        """构建结构特征分析章节（统计表 + 孤立 items + 循环依赖）"""
-        if not structural:
+    def _build_call_graph_section(self, organized: Dict, ai_data: Dict, section_num: int) -> str:
+        """构建 Mermaid 调用关系可视化章节"""
+        relationships = ai_data.get("relationships", {})
+        all_pairs = relationships.get("all_pairs", [])
+        if not all_pairs:
+            return ""
+
+        phases = organized.get("phases", [])
+        if not phases:
+            return ""
+
+        # Build name → phase mapping
+        item_phase_map = {}
+        for phase in phases:
+            if phase["has_domains"]:
+                for domain in phase["domains"]:
+                    for item in domain["items"]:
+                        item_phase_map[item["name"]] = phase["name"]
+            else:
+                for item in phase.get("items", []):
+                    item_phase_map[item["name"]] = phase["name"]
+
+        # Group items by phase
+        phase_items: Dict[str, List[str]] = {}
+        for name, phase_name in item_phase_map.items():
+            phase_items.setdefault(phase_name, []).append(name)
+
+        lines = [f"## {section_num}. 调用关系可视化\n"]
+        lines.append("```mermaid")
+        lines.append("graph TD")
+
+        # Generate subgraphs by phase
+        for phase_name, item_names in phase_items.items():
+            safe_phase = phase_name.replace(" ", "_").replace("/", "_")
+            lines.append(f'    subgraph "{phase_name}"')
+            for item_name in item_names:
+                safe_id = item_name.replace("-", "_").replace(" ", "_")
+                lines.append(f'        {safe_id}["{item_name}"]')
+            lines.append("    end")
+
+        # Generate edges
+        for pair in all_pairs:
+            src = pair.get("from", "").replace("-", "_").replace(" ", "_")
+            tgt = pair.get("to", "").replace("-", "_").replace(" ", "_")
+            if not src or not tgt:
+                continue
+            src_phase = item_phase_map.get(pair.get("from", ""))
+            tgt_phase = item_phase_map.get(pair.get("to", ""))
+            if src_phase and tgt_phase and src_phase != tgt_phase:
+                lines.append(f"    {src} -.->|跨域| {tgt}")
+            else:
+                lines.append(f"    {src} --> {tgt}")
+
+        lines.append("```")
+        return "\n".join(lines)
+
+    def _build_cross_domain_analysis(self, organized: Dict, structural: Dict, section_num: int) -> str:
+        """构建跨域模式与孤立 Item 分析章节"""
+        cross_items = organized.get("cross_domain_items", [])
+        isolated = structural.get("isolated_items", [])
+
+        if not cross_items and not isolated:
             return ""
 
         prefix = f"{section_num}. " if section_num else ""
-        lines = [f"## {prefix}结构特征分析\n"]
+        lines = [f"## {prefix}跨域模式与孤立 Item 分析\n"]
 
-        # 统计表
-        total_items = structural.get("total_items", 0)
-        total_rels = structural.get("total_relationships", 0)
-        isolated = structural.get("isolated_items", [])
-        cycles = structural.get("cycles", [])
+        # Cross-domain items
+        if cross_items:
+            lines.append(f"### {section_num}.1 跨域 Item\n")
+            lines.append("| Item | 主归属 | 跨域关联 |")
+            lines.append("|------|--------|---------|")
+            for ci in cross_items:
+                lines.append(f"| {ci.get('name', '')} | {ci.get('primary', '')} | {ci.get('secondary', '')} |")
+            lines.append("")
 
-        # 按类型统计 items
-        items = ai_data.get("items", [])
-        type_counts: Dict[str, int] = {}
-        for item in items:
-            t = item.get("type", "unknown")
-            type_counts[t] = type_counts.get(t, 0) + 1
-
-        # 按类型统计关系
-        relationships = ai_data.get("relationships", {})
-        rel_type_counts = {
-            "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
-            "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
-            "skill → skill": sum(len(v) for v in relationships.get("skill_calls_skill", {}).values()),
-            "agent → agent": sum(len(v) for v in relationships.get("agent_calls_agent", {}).values()),
-        }
-
-        lines.append("### 统计概览\n")
-        lines.append("| 指标 | 数量 |")
-        lines.append("|------|------|")
-        lines.append(f"| 总 items | {total_items} |")
-        for t, cnt in sorted(type_counts.items()):
-            lines.append(f"| &nbsp;&nbsp;{t} | {cnt} |")
-        lines.append(f"| 总调用关系 | {total_rels} |")
-        for rel_t, cnt in rel_type_counts.items():
-            if cnt > 0:
-                lines.append(f"| &nbsp;&nbsp;{rel_t} | {cnt} |")
-        lines.append(f"| 孤立 items | {len(isolated)} |")
-        lines.append(f"| 循环依赖 | {len(cycles)} |")
-        lines.append("")
-
-        # 孤立 items 表格
+        # Isolated items
         if isolated:
-            lines.append("### 孤立 Items\n")
-            lines.append("以下 item 未参与任何调用关系，建议核实是否为预期设计（CLI 入口、工具类等）。\n")
-            lines.append("| Item | 类型 |")
-            lines.append("|------|------|")
-            item_type_map = {i["name"]: i.get("type", "") for i in items}
+            lines.append(f"### {section_num}.2 孤立 Item 分析\n")
+            lines.append("| Item | 是否预期 | 说明 |")
+            lines.append("|------|---------|------|")
             for name in isolated:
-                lines.append(f"| {name} | {item_type_map.get(name, '')} |")
+                expected = self._judge_isolated_expected(name)
+                status = "✅ 预期" if expected else "⚠️ 需核实"
+                desc = "独立入口或工具类" if expected else "建议核实是否有调用方遗漏"
+                lines.append(f"| {name} | {status} | {desc} |")
             lines.append("")
-
-        # 循环依赖
-        if cycles:
-            lines.append("### 循环依赖\n")
-            lines.append(f"检测到 {len(cycles)} 个循环依赖（注意：部分可能是合法的双向协作关系，需人工核实）：\n")
-            for cycle in cycles:
-                lines.append(f"- {' → '.join(cycle)}")
-            lines.append("")
-        else:
-            lines.append("### 循环依赖\n")
-            lines.append("未检测到循环依赖。\n")
 
         return "\n".join(lines)
+
+    # ─── Helper Methods ──────────────────────────────────
+
+    @staticmethod
+    def _build_type_map(ai_data: Dict = None) -> Dict[str, str]:
+        """构建 name → type 查找表"""
+        type_map = {}
+        for it in (ai_data or {}).get("items", []):
+            name = it.get("name", "")
+            t = it.get("type", "")
+            if name and t:
+                type_map[name] = t
+        return type_map
+
+    @staticmethod
+    def _get_type_label(name: str, type_map: Dict[str, str]) -> str:
+        """根据 type 返回标签，如 [Agent]、[Skill] 等"""
+        item_type = type_map.get(name, "")
+        if "agent" in item_type:
+            return " [Agent]"
+        elif "skill" in item_type:
+            return " [Skill]"
+        elif any(kw in item_type for kw in ("tool", "command", "plugin", "template")):
+            return " [Tool]"
+        elif "rule" in item_type:
+            return " [Rule]"
+        elif item_type == "spec_doc":
+            return " [规范文档]"
+        return ""
+
+    def _build_items_desc(self, items: List[Dict], type_map: Dict[str, str], limit: int = 5) -> str:
+        """构建 item 描述列表（用于域划分表格的说明列）"""
+        parts = []
+        for i in items[:limit]:
+            label = self._get_type_label(i.get("name", ""), type_map).strip()
+            parts.append(f"{i.get('name', '')} {label}")
+        desc = ", ".join(parts)
+        if len(items) > limit:
+            desc += f" ...等{len(items)}个"
+        return desc
+
+    @staticmethod
+    def _render_item_body(item: Dict) -> List[str]:
+        """渲染单个 item 的详情（职责/边界/详细分析/调用关系/问题点/证据）"""
+        lines = []
+        if item.get("responsibility"):
+            lines.append("##### 职责\n")
+            lines.append(item["responsibility"])
+            lines.append("")
+
+        if item.get("boundary"):
+            lines.append("##### 边界\n")
+            lines.append(item["boundary"])
+            lines.append("")
+
+        if item.get("detail_markdown"):
+            lines.append("##### 详细分析\n")
+            lines.append(item["detail_markdown"])
+            lines.append("")
+
+        if item.get("call_relations"):
+            lines.append("##### 调用关系\n")
+            lines.append(item["call_relations"])
+            lines.append("")
+
+        issues = item.get("issues", [])
+        if issues:
+            lines.append("##### 问题点\n")
+            for issue in issues:
+                sev = issue.get("severity", "")
+                desc = issue.get("description", "")
+                lines.append(f"- **[{sev.title()}]** {desc}")
+            lines.append("")
+        elif item.get("responsibility"):
+            lines.append("##### 问题点\n无明显问题\n")
+
+        evidence = item.get("evidence", [])
+        if evidence:
+            lines.append("##### 证据\n")
+            for ev in evidence:
+                lines.append(f"- {ev}")
+            lines.append("")
+
+        # 若 item 无任何实质内容，降级展示 description 作为兜底
+        has_content = any([
+            item.get("responsibility"), item.get("boundary"),
+            item.get("detail_markdown"), item.get("call_relations"),
+            issues, evidence,
+        ])
+        if not has_content and item.get("description"):
+            lines.append(f"> *（批次分析内容暂缺，item 说明：{item['description']}）*\n")
+        elif not has_content:
+            lines.append("> *（批次分析内容暂缺）*\n")
+
+        return lines
+
+    @staticmethod
+    def _judge_isolated_expected(name: str) -> bool:
+        """判断孤立 item 是否为预期设计（规则化判断）"""
+        name_lower = name.lower()
+        # Common entry points and utility patterns
+        expected_patterns = [
+            "exec-", "run-", "cli-", "main-", "entry-",
+            "util-", "helper-", "common-", "shared-",
+        ]
+        return any(name_lower.startswith(p) for p in expected_patterns)
+
+    # ─── Legacy Fallback Methods ──────────────────────────
+
+    def _build_domain_section_legacy(self, organized: Dict, section_num: int, ai_data: Dict = None) -> str:
+        """Legacy: 旧 domains 结构的域划分表格（向后兼容）"""
+        domains = organized.get("domains", [])
+        if not domains:
+            return ""
+        type_map = self._build_type_map(ai_data)
+
+        lines = [f"## {section_num}. 功能域划分\n"]
+        lines.append("| 域名 | Item 数量 | 说明 |")
+        lines.append("|------|----------|------|")
+
+        for domain in domains:
+            name = domain.get("name", "")
+            if '规范文档' in name:
+                continue
+            count = domain.get("item_count", 0)
+            items_desc = self._build_items_desc(domain.get("items", []), type_map)
+            lines.append(f"| {name} | {count} | {items_desc} |")
+        lines.append("")
+
+        links = organized.get("cross_domain_links", [])
+        if links:
+            lines.append(f"### {section_num}.1 跨域关系\n")
+            for link in links:
+                lines.append(f"- {link.get('source', '')} → {link.get('target', '')}: {link.get('reason', '')}")
+            lines.append("")
+        return "\n".join(lines)
+
+    def _build_detail_sections_legacy(self, organized: Dict, start_num: int, ai_data: Dict = None):
+        """Legacy: 旧 domains 结构的详情渲染（向后兼容）"""
+        type_map = self._build_type_map(ai_data)
+        sections = []
+        section_num = start_num
+        for domain in organized.get("domains", []):
+            if '规范文档' in domain.get('name', ''):
+                continue
+            lines = [f"## {section_num}. {domain.get('name', '未命名域')}\n"]
+            item_num = 1
+            for item in domain.get("items", []):
+                label = self._get_type_label(item['name'], type_map)
+                lines.append(f"### {section_num}.{item_num} {item['name']}{label}\n")
+                item_num += 1
+
+                if item.get("responsibility"):
+                    lines.append("#### 职责\n")
+                    lines.append(item["responsibility"])
+                    lines.append("")
+                if item.get("boundary"):
+                    lines.append("#### 边界\n")
+                    lines.append(item["boundary"])
+                    lines.append("")
+                if item.get("detail_markdown"):
+                    lines.append("#### 详细分析\n")
+                    lines.append(item["detail_markdown"])
+                    lines.append("")
+                if item.get("call_relations"):
+                    lines.append("#### 调用关系\n")
+                    lines.append(item["call_relations"])
+                    lines.append("")
+
+                issues = item.get("issues", [])
+                if issues:
+                    lines.append("#### 问题点\n")
+                    for issue in issues:
+                        sev = issue.get("severity", "")
+                        desc = issue.get("description", "")
+                        lines.append(f"- **[{sev.title()}]** {desc}")
+                    lines.append("")
+                elif item.get("responsibility"):
+                    lines.append("#### 问题点\n无明显问题\n")
+
+                evidence = item.get("evidence", [])
+                if evidence:
+                    lines.append("#### 证据\n")
+                    for ev in evidence:
+                        lines.append(f"- {ev}")
+                    lines.append("")
+
+                has_content = any([
+                    item.get("responsibility"), item.get("boundary"),
+                    item.get("detail_markdown"), item.get("call_relations"),
+                    issues, evidence,
+                ])
+                if not has_content and item.get("description"):
+                    lines.append(f"> *（批次分析内容暂缺，item 说明：{item['description']}）*\n")
+                elif not has_content:
+                    lines.append("> *（批次分析内容暂缺）*\n")
+
+            sections.append("\n".join(lines))
+            section_num += 1
+        return sections, section_num
 
     def _build_relationship_supplement(self, structural: Dict, ai_data: Dict) -> str:
         """构建调用关系类型分布 + 循环依赖（作为 Round 0 的程序化补充）"""
@@ -517,14 +724,19 @@ class AIReportGenerationAgent(BaseAgent):
         return "\n".join(lines) if len(lines) > 2 else ""
 
     @staticmethod
-    def _demote_headings(text: str) -> str:
-        """将 ## 降为 ###，### 降为 ####，避免与外层章节标题冲突"""
+    def _demote_headings(text: str, depth: int = 2) -> str:
+        """将 Markdown 标题降级 depth 级（如 depth=2: ## → ####, ### → #####）
+
+        depth=2 适用于 spec 章节内容（spec 嵌入 ## 章节内，内部标题从 #### 开始）
+        """
+        import re
         result = []
         for line in text.split("\n"):
-            if line.startswith("## "):
-                result.append("### " + line[3:])
-            elif line.startswith("### "):
-                result.append("#### " + line[4:])
+            m = re.match(r'^(#{2,5})\s+', line)
+            if m:
+                hashes = m.group(1)
+                new_hashes = '#' * min(len(hashes) + depth, 6)
+                result.append(new_hashes + line[len(hashes):])
             else:
                 result.append(line)
         return "\n".join(result)
