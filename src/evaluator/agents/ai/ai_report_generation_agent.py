@@ -251,7 +251,10 @@ class AIReportGenerationAgent(BaseAgent):
         return "\n".join(lines)
 
     def _build_detail_sections(self, organized: Dict, start_num: int = 7, ai_data: Dict = None):
-        """构建各阶段/域详细分析（按 phase → domain → item 层级）"""
+        """构建各阶段/域详细分析（按 phase → domain → item 层级）
+
+        标题层级：## 阶段 → **域**(粗体分隔) → ### item → #### 子节(职责/边界/...)
+        """
         type_map = self._build_type_map(ai_data)
         phases = organized.get("phases", [])
 
@@ -270,23 +273,23 @@ class AIReportGenerationAgent(BaseAgent):
             lines = [f"## {section_num}. {phase_name}\n"]
 
             if phase["has_domains"]:
-                # Has sub-domains: ## phase → ### domain → #### item → ##### sub-sections
+                # Domain as bold separator, item at ###, sub-sections at ####
                 domain_num = 1
                 for domain in phase["domains"]:
-                    lines.append(f"### {section_num}.{domain_num} {domain['name']}\n")
+                    lines.append(f"**{section_num}.{domain_num} {domain['name']}**\n---\n")
                     item_num = 1
                     for item in domain["items"]:
                         label = self._get_type_label(item["name"], type_map)
-                        lines.append(f"#### {section_num}.{domain_num}.{item_num} {item['name']}{label}\n")
+                        lines.append(f"### {section_num}.{domain_num}.{item_num} {item['name']}{label}\n")
                         lines.extend(self._render_item_body(item))
                         item_num += 1
                     domain_num += 1
             else:
-                # No sub-domains: ## phase → #### item (skip ### level)
+                # No sub-domains: item directly at ### level
                 item_num = 1
                 for item in phase.get("items", []):
                     label = self._get_type_label(item["name"], type_map)
-                    lines.append(f"#### {section_num}.{item_num} {item['name']}{label}\n")
+                    lines.append(f"### {section_num}.{item_num} {item['name']}{label}\n")
                     lines.extend(self._render_item_body(item))
                     item_num += 1
 
@@ -507,39 +510,39 @@ class AIReportGenerationAgent(BaseAgent):
         """渲染单个 item 的详情（职责/边界/详细分析/调用关系/问题点/证据）"""
         lines = []
         if item.get("responsibility"):
-            lines.append("**职责**\n")
+            lines.append("#### 职责\n")
             lines.append(item["responsibility"])
             lines.append("")
 
         if item.get("boundary"):
-            lines.append("**边界**\n")
+            lines.append("#### 边界\n")
             lines.append(item["boundary"])
             lines.append("")
 
         if item.get("detail_markdown"):
-            lines.append("**详细分析**\n")
+            lines.append("#### 详细分析\n")
             lines.append(item["detail_markdown"])
             lines.append("")
 
         if item.get("call_relations"):
-            lines.append("**调用关系**\n")
+            lines.append("#### 调用关系\n")
             lines.append(item["call_relations"])
             lines.append("")
 
         issues = item.get("issues", [])
         if issues:
-            lines.append("**问题点**\n")
+            lines.append("#### 问题点\n")
             for issue in issues:
                 sev = issue.get("severity", "")
                 desc = issue.get("description", "")
                 lines.append(f"- **[{sev.title()}]** {desc}")
             lines.append("")
         elif item.get("responsibility"):
-            lines.append("**问题点**\n无明显问题\n")
+            lines.append("#### 问题点\n无明显问题\n")
 
         evidence = item.get("evidence", [])
         if evidence:
-            lines.append("**证据**\n")
+            lines.append("#### 证据\n")
             for ev in evidence:
                 lines.append(f"- {ev}")
             lines.append("")
