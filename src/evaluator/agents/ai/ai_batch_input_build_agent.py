@@ -54,7 +54,12 @@ class AIBatchInputBuildAgent(BaseAgent):
                 for item in phase.get("items", []):
                     mapped_items.add(item.get("name", ""))
             ai_data = state.get("ai_data", {})
-            all_items = {i["name"] for i in ai_data.get("items", [])}
+            # Only check coverage for items that participate in domain mapping
+            # (exclude spec_doc and rule types, same filter as Round 1 prompt)
+            all_items = {
+                i["name"] for i in ai_data.get("items", [])
+                if i.get("type") != "spec_doc" and not i.get("type", "").endswith("_rule")
+            }
             unmapped = all_items - mapped_items
             if unmapped:
                 issues.append(f"domain_mapping 未覆盖 {len(unmapped)} 个 items: {', '.join(list(unmapped)[:5])}")
