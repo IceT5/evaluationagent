@@ -1013,32 +1013,78 @@ class ReporterAgent(BaseAgent):
     def _generate_ai_stats_html(
         self, ai_organized: dict, ai_summary: dict, ai_data: dict, ai_structural: dict
     ) -> str:
-        """生成 AI 统计卡片（可点击弹窗）+ 雷达图 + 域柱状图"""
+        """生成 AI 统计卡片（3色卡：工具总览/调用关系/阶段分布）+ 雷达图 + 阶段柱状图"""
         items = ai_data.get("items", [])
-        domains = ai_organized.get("domains", [])
         relationships = ai_data.get("relationships", {})
         all_pairs = relationships.get("all_pairs", [])
 
         item_count = len(items)
         rel_count = len(all_pairs)
         isolated = ai_structural.get("isolated_items", [])
-        cycles = ai_structural.get("cycles", [])
 
         scores = ai_summary.get("scores", {})
         score_values = [v.get("score", 0) if isinstance(v, dict) else v for v in scores.values()]
         avg_score = f"{sum(score_values) / len(score_values):.1f}" if score_values else "-"
 
-        # 弹窗内容 - item 类型分布
-        type_counts: dict = {}
-        for it in items:
-            t = it.get("type", "unknown")
-            type_counts[t] = type_counts.get(t, 0) + 1
-        item_rows = "".join(
-            f'<tr><td>{t}</td><td>{c}</td><td>{c/item_count*100:.1f}%</td></tr>'
-            for t, c in sorted(type_counts.items(), key=lambda x: -x[1])
-        ) if item_count else ""
+        # ── 卡片1: AI工具总览（蓝色） ──
+        # 弹窗: item 全景表（阶段/域/名称/类型） + spec 文档列表
+        type_badge_class = {
+            "claude_agent": "agent", "codex_agent": "agent",
+            "opencode_agent": "agent", "gemini_agent": "agent",
+            "generic_agent": "agent", "github_agent": "agent",
+            "claude_skill": "skill", "codex_skill": "skill",
+            "opencode_skill": "skill", "gemini_skill": "skill",
+            "generic_skill": "skill", "github_skill": "skill",
+            "claude_tool": "tool", "cursor_rule": "tool",
+            "github_tool": "tool", "generic_tool": "tool",
+            "spec_doc": "spec", "copilot_instructions": "spec",
+        }
+        item_type_map = {it["name"]: it.get("type", "") for it in items}
 
-        # 弹窗内容 - 调用关系类型分布
+        # Build item panorama table from phases or domains
+        phases = ai_organized.get("phases", [])
+        panorama_rows = ""
+        if phases:
+            for phase in phases:
+                phase_name = self._escape_html(phase["name"])
+                if phase.get("has_domains"):
+                    for domain in phase.get("domains", []):
+                        domain_name = self._escape_html(domain.get("name", ""))
+                        for item in domain.get("items", []):
+                            iname = self._escape_html(item.get("name", ""))
+                            itype = item_type_map.get(item.get("name", ""), "")
+                            badge = type_badge_class.get(itype, "skill")
+                            panorama_rows += f'<tr><td>{phase_name}</td><td>{domain_name}</td><td>{iname}</td><td><span class="ai-modal-badge {badge}">{self._escape_html(itype)}</span></td></tr>'
+                else:
+                    for item in phase.get("items", []):
+                        iname = self._escape_html(item.get("name", ""))
+                        itype = item_type_map.get(item.get("name", ""), "")
+                        badge = type_badge_class.get(itype, "skill")
+                        panorama_rows += f'<tr><td>{phase_name}</td><td>—</td><td>{iname}</td><td><span class="ai-modal-badge {badge}">{self._escape_html(itype)}</span></td></tr>'
+        else:
+            # Legacy fallback
+            for domain in ai_organized.get("domains", []):
+                dname = self._escape_html(domain.get("name", ""))
+                for item in domain.get("items", []):
+                    iname = self._escape_html(item.get("name", ""))
+                    itype = item_type_map.get(item.get("name", ""), "")
+                    badge = type_badge_class.get(itype, "skill")
+                    panorama_rows += f'<tr><td>—</td><td>{dname}</td><td>{iname}</td><td><span class="ai-modal-badge {badge}">{self._escape_html(itype)}</span></td></tr>'
+
+        # Spec doc list
+        spec_items = [i for i in items if i.get("type") in ("spec_doc", "copilot_instructions")]
+        spec_rows = "".join(
+            f'<tr><td>{self._escape_html(s.get("name",""))}</td><td>{self._escape_html(s.get("path",""))}</td></tr>'
+            for s in spec_items
+        )
+        spec_section = ""
+        if spec_rows:
+            spec_section = f'<h4 style="margin-top:12px">规范文档（{len(spec_items)} 个）</h4><table><tr><th>名称</th><th>路径</th></tr>{spec_rows}</table>'
+
+        items_modal_html = f'<div style="max-height:400px;overflow-y:auto"><table><tr><th>阶段</th><th>域</th><th>Item</th><th>类型</th></tr>{panorama_rows}</table>{spec_section}</div>'
+
+        # ── 卡片2: 调用关系（绿色） ──
+        # 弹窗: 类型分布 + 孤立 item 列表
         rel_type_counts = {
             "skill → agent": sum(len(v) for v in relationships.get("skill_calls_agent", {}).values()),
             "agent → skill": sum(len(v) for v in relationships.get("agent_calls_skill", {}).values()),
@@ -1049,58 +1095,59 @@ class ReporterAgent(BaseAgent):
             f'<tr><td>{t}</td><td>{c}</td></tr>'
             for t, c in rel_type_counts.items() if c > 0
         )
-
-        # 弹窗内容 - 孤立 items
-        item_type_map = {it["name"]: it.get("type", "") for it in items}
-        type_badge_class = {
-            # agents
-            "claude_agent": "agent", "codex_agent": "agent",
-            "opencode_agent": "agent", "gemini_agent": "agent",
-            "generic_agent": "agent", "github_agent": "agent",
-            # skills
-            "claude_skill": "skill", "codex_skill": "skill",
-            "opencode_skill": "skill", "gemini_skill": "skill",
-            "generic_skill": "skill", "github_skill": "skill",
-            # tools / rules
-            "claude_tool": "tool", "cursor_rule": "tool",
-            "github_tool": "tool", "generic_tool": "tool",
-            # spec
-            "spec_doc": "spec", "copilot_instructions": "spec",
-        }
         isolated_rows = "".join(
             f'<tr><td>{self._escape_html(n)}</td>'
             f'<td><span class="ai-modal-badge {type_badge_class.get(item_type_map.get(n,""), "skill")}">'
             f'{self._escape_html(item_type_map.get(n,""))}</span></td></tr>'
             for n in isolated
         )
+        isolated_section = ""
+        if isolated:
+            isolated_section = f'<h4 style="margin-top:12px">孤立 Items（{len(isolated)} 个）</h4><table><tr><th>Item</th><th>类型</th></tr>{isolated_rows}</table>'
+        relations_modal_html = f'<table><tr><th>类型</th><th>数量</th></tr>{rel_rows}</table>{isolated_section}'
 
-        # 弹窗内容 - 循环依赖
-        cycle_items = "".join(
-            f'<li>{" → ".join(self._escape_html(n) for n in c)}</li>'
-            for c in cycles
+        # ── 卡片3: 阶段分布（橙色） ──
+        # 弹窗: 各阶段 item 数量 + 跨域 item 清单
+        phase_coverage = 0
+        total_phases = 9  # PHASE_DEFINITIONS length
+        phase_table_rows = ""
+        if phases:
+            phase_coverage = len(phases)
+            for phase in phases:
+                pname = self._escape_html(phase["name"])
+                pcount = phase.get("item_count", 0)
+                phase_table_rows += f'<tr><td>{pname}</td><td>{pcount}</td></tr>'
+        empty_phases = ai_organized.get("empty_phases", [])
+        for ep in empty_phases:
+            phase_table_rows += f'<tr><td style="color:#999">{self._escape_html(ep.get("name",""))}</td><td style="color:#999">0</td></tr>'
+
+        cross_items = ai_organized.get("cross_domain_items", [])
+        cross_rows = "".join(
+            f'<tr><td>{self._escape_html(ci.get("name",""))}</td><td>{self._escape_html(ci.get("primary",""))}</td><td>{self._escape_html(ci.get("secondary",""))}</td></tr>'
+            for ci in cross_items
         )
+        cross_section = ""
+        if cross_rows:
+            cross_section = f'<h4 style="margin-top:12px">跨域 Item（{len(cross_items)} 个）</h4><table><tr><th>Item</th><th>主归属</th><th>跨域关联</th></tr>{cross_rows}</table>'
+
+        phases_modal_html = f'<table><tr><th>阶段</th><th>Item 数量</th></tr>{phase_table_rows}</table>{cross_section}'
 
         return f'''
         <div class="stats-grid" style="margin-bottom:20px">
             <div class="stat-card" onclick="showAiModal('items')" style="cursor:pointer">
                 <div class="stat-value">{item_count}</div>
-                <div class="stat-label">AI Item 总数</div>
-                <div class="stat-hint">点击查看类型分布 →</div>
+                <div class="stat-label">AI 工具总览</div>
+                <div class="stat-hint">点击查看全景 →</div>
             </div>
             <div class="stat-card green" onclick="showAiModal('relations')" style="cursor:pointer">
                 <div class="stat-value">{rel_count}</div>
                 <div class="stat-label">调用关系</div>
-                <div class="stat-hint">点击查看类型分布 →</div>
+                <div class="stat-hint">点击查看详情 →</div>
             </div>
-            <div class="stat-card orange" onclick="showAiModal('isolated')" style="cursor:pointer">
-                <div class="stat-value">{len(isolated)}</div>
-                <div class="stat-label">孤立 Items</div>
-                <div class="stat-hint">点击查看完整列表 →</div>
-            </div>
-            <div class="stat-card purple" onclick="showAiModal('cycles')" style="cursor:pointer">
-                <div class="stat-value">{len(cycles)}</div>
-                <div class="stat-label">循环依赖</div>
-                <div class="stat-hint">点击查看完整列表 →</div>
+            <div class="stat-card orange" onclick="showAiModal('phases')" style="cursor:pointer">
+                <div class="stat-value">{phase_coverage}/{total_phases}</div>
+                <div class="stat-label">阶段覆盖</div>
+                <div class="stat-hint">点击查看分布 →</div>
             </div>
         </div>
 
@@ -1116,7 +1163,7 @@ class ReporterAgent(BaseAgent):
                 </div>
             </div>
             <div class="ai-chart-box">
-                <h4>按域划分 Item 数量</h4>
+                <h4>按阶段划分 Item 数量</h4>
                 <div class="ai-domain-chart-wrapper">
                     <canvas id="chart-ai-domains"></canvas>
                 </div>
@@ -1138,20 +1185,16 @@ class ReporterAgent(BaseAgent):
         (function() {{
             var aiModalData = {{
                 items: {{
-                    title: 'Item 类型分布',
-                    html: '<table><tr><th>类型</th><th>数量</th><th>占比</th></tr>{item_rows}</table>'
+                    title: 'AI 工具全景',
+                    html: {json.dumps(items_modal_html, ensure_ascii=False)}
                 }},
                 relations: {{
-                    title: '调用关系类型分布',
-                    html: '<table><tr><th>类型</th><th>数量</th></tr>{rel_rows}</table>'
+                    title: '调用关系详情',
+                    html: {json.dumps(relations_modal_html, ensure_ascii=False)}
                 }},
-                isolated: {{
-                    title: '孤立 Items（{len(isolated)} 个）',
-                    html: '<table><tr><th>Item</th><th>类型</th></tr>{isolated_rows}</table>'
-                }},
-                cycles: {{
-                    title: '循环依赖（{len(cycles)} 个）',
-                    html: '<ul>{cycle_items}</ul>'
+                phases: {{
+                    title: '阶段分布',
+                    html: {json.dumps(phases_modal_html, ensure_ascii=False)}
                 }}
             }};
             window.showAiModal = function(type) {{
