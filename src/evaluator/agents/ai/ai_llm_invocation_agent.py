@@ -686,4 +686,10 @@ class AILLMInvocationAgent(BaseAgent):
                 name = item.get("name", "")
                 if name in item_desc_map:
                     item["description"] = item_desc_map[name]
+        # Also fix descriptions in ungrouped_phases
+        for phase in domain_mapping.get("ungrouped_phases", []):
+            for item in phase.get("items", []):
+                name = item.get("name", "")
+                if name in item_desc_map:
+                    item["description"] = item_desc_map[name]
         return domain_mapping

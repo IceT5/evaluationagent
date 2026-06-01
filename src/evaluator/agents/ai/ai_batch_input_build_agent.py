@@ -44,11 +44,14 @@ class AIBatchInputBuildAgent(BaseAgent):
         elif "domains" not in domain_mapping:
             issues.append("domain_mapping_data 缺少 domains 字段")
 
-        # Validate: item coverage
-        if domain_mapping and domain_mapping.get("domains"):
+        # Validate: item coverage (check both domains and ungrouped_phases)
+        if domain_mapping and (domain_mapping.get("domains") or domain_mapping.get("ungrouped_phases")):
             mapped_items = set()
-            for domain in domain_mapping["domains"]:
+            for domain in domain_mapping.get("domains", []):
                 for item in domain.get("items", []):
+                    mapped_items.add(item.get("name", ""))
+            for phase in domain_mapping.get("ungrouped_phases", []):
+                for item in phase.get("items", []):
                     mapped_items.add(item.get("name", ""))
             ai_data = state.get("ai_data", {})
             all_items = {i["name"] for i in ai_data.get("items", [])}
