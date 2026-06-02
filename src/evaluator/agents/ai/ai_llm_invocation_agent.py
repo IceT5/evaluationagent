@@ -639,18 +639,26 @@ class AILLMInvocationAgent(BaseAgent):
                 re.DOTALL,
             )
             if match:
-                try:
-                    return json.loads(match.group(1).strip())
-                except json.JSONDecodeError:
-                    pass
+                result = self._try_parse_json(match.group(1).strip())
+                if result is not None:
+                    return result
 
-            # 2. ```json 块（去掉 domains 字段过滤，让 AIBatchInputBuildAgent 报具体错误）
+            # 1b. 标记只有开头没有结尾（LLM 输出被截断）
+            open_only = re.search(r"<!--\s*AI_DOMAIN_JSON\s*(.*)", response, re.DOTALL)
+            if open_only and not match:
+                # 尝试从开头到响应末尾，截断修复
+                raw = open_only.group(1)
+                result = self._try_parse_json(self._repair_truncated_json(raw))
+                if result is not None:
+                    print(f"  [AIInvoke] Round 2 JSON 截断修复成功")
+                    return result
+
+            # 2. ```json 块
             json_match = re.search(r"```json\s*(.*?)\s*```", response, re.DOTALL)
             if json_match:
-                try:
-                    return json.loads(json_match.group(1).strip())
-                except json.JSONDecodeError:
-                    pass
+                result = self._try_parse_json(json_match.group(1).strip())
+                if result is not None:
+                    return result
 
             # 3. 裸 JSON fallback：搜索包含 "domains" 键的 JSON 对象
             bare_match = re.search(r'(\{[^{}]{0,50}"domains"\s*:\s*\[)', response, re.DOTALL)
@@ -664,16 +672,103 @@ class AILLMInvocationAgent(BaseAgent):
                     elif ch == '}':
                         depth -= 1
                         if depth == 0:
-                            try:
-                                return json.loads(response[start:i + 1])
-                            except json.JSONDecodeError:
-                                break
+                            result = self._try_parse_json(response[start:i + 1])
+                            if result is not None:
+                                return result
+                            break
 
         # 提取失败时打印诊断信息
         if ordered:
             preview = ordered[0].get("response", "")[:300].replace("\n", "\\n")
             print(f"  [AIInvoke] ⚠️ Round 2 JSON 提取失败，响应前缀: {preview!r}")
         return None
+
+    @staticmethod
+    def _try_parse_json(text: str) -> Optional[Dict]:
+        """尝试解析 JSON，失败后尝试修复常见 LLM 输出问题"""
+        # 1. 直接解析
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+
+        # 2. 修复常见问题后再解析
+        repaired = text
+        # 移除尾逗号: , ] → ], , } → }
+        repaired = re.sub(r',\s*([}\]])', r'\1', repaired)
+        # 移除 JSON 中的 // 注释
+        repaired = re.sub(r'//[^\n]*', '', repaired)
+
+        try:
+            return json.loads(repaired)
+        except json.JSONDecodeError:
+            pass
+
+        return None
+
+    @staticmethod
+    def _repair_truncated_json(text: str) -> str:
+        """修复被截断的 JSON：找到最后一个完整值的位置，截断后用括号栈补齐闭合"""
+        safe_end = -1
+        in_string = False
+        escape = False
+
+        for i, ch in enumerate(text):
+            if escape:
+                escape = False
+                continue
+            if ch == '\\':
+                escape = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                if not in_string:
+                    # String closed — check if it's a key (followed by ':') or a value
+                    rest = text[i + 1:].lstrip()
+                    if rest and rest[0] == ':':
+                        pass  # This is a key, not a complete value
+                    else:
+                        safe_end = i + 1  # Complete string value
+                continue
+            if in_string:
+                continue
+            if ch in ('}', ']'):
+                safe_end = i + 1
+            elif ch == ',':
+                safe_end = i
+
+        if safe_end <= 0:
+            return text
+
+        truncated = text[:safe_end].rstrip()
+        truncated = re.sub(r',\s*$', '', truncated)
+
+        # Use bracket stack to determine correct closing order
+        bracket_stack = []
+        in_string = False
+        escape = False
+        for ch in truncated:
+            if escape:
+                escape = False
+                continue
+            if ch == '\\':
+                escape = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if ch == '{':
+                bracket_stack.append('}')
+            elif ch == '[':
+                bracket_stack.append(']')
+            elif ch in ('}', ']'):
+                if bracket_stack and bracket_stack[-1] == ch:
+                    bracket_stack.pop()
+
+        close = ''.join(reversed(bracket_stack))
+        return truncated + close
 
     def _fix_domain_mapping_descriptions(self, domain_mapping: Dict, ai_data: Dict) -> Dict:
         """用 ai_data 里的真实 description 覆盖 LLM 生成的值，避免截断或错误"""

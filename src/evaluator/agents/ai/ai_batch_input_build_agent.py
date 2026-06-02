@@ -53,6 +53,11 @@ class AIBatchInputBuildAgent(BaseAgent):
             for phase in domain_mapping.get("ungrouped_phases", []):
                 for item in phase.get("items", []):
                     mapped_items.add(item.get("name", ""))
+
+            # Normalize mapped names: treat hyphens and underscores as equivalent
+            # (e.g., "ad-debug-agent" ↔ "ad_debug_agent")
+            mapped_normalized = {name.replace("-", "_") for name in mapped_items}
+
             ai_data = state.get("ai_data", {})
             # Only check coverage for items that participate in domain mapping
             # (exclude spec_doc and rule types, same filter as Round 1 prompt)
@@ -60,7 +65,11 @@ class AIBatchInputBuildAgent(BaseAgent):
                 i["name"] for i in ai_data.get("items", [])
                 if i.get("type") != "spec_doc" and not i.get("type", "").endswith("_rule")
             }
-            unmapped = all_items - mapped_items
+            # Check coverage using normalized names
+            unmapped = {
+                name for name in all_items
+                if name not in mapped_items and name.replace("-", "_") not in mapped_normalized
+            }
             if unmapped:
                 issues.append(f"domain_mapping 未覆盖 {len(unmapped)} 个 items: {', '.join(list(unmapped)[:5])}")
 
