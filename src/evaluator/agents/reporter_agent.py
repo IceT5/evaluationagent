@@ -829,14 +829,22 @@ class ReporterAgent(BaseAgent):
     # 已被 4 色卡取代、需从 Round 0 文本中过滤掉的标题关键词
     _ROUND0_SKIP_TITLES = {
         "Agent/Skill/Config 数量与分布",
+        "总体统计",
+        "详细分布",
         "调用关系密度",
+        "关键指标",
         "调用关系类型分布",
         "循环依赖",
         "孤立",
+        "分布特征",
     }
 
     def _filter_round0_sections(self, text: str) -> str:
-        """从 Round 0 markdown 中删除标题文字匹配的小节，并去掉所有标题前的编号"""
+        """从 Round 0 markdown 中删除标题文字匹配的小节，并去掉所有标题前的编号
+
+        过滤逻辑：遇到匹配关键词的标题开始跳过，直到遇到带编号的新标题（如 ### 1.3）
+        或遇到非跳过的标题为止。
+        """
         import re
         lines = text.split("\n")
         result = []
@@ -847,7 +855,12 @@ class ReporterAgent(BaseAgent):
                 if any(kw in title_text for kw in self._ROUND0_SKIP_TITLES):
                     skipping = True
                 else:
-                    skipping = False
+                    # Check if this is a numbered section (e.g., "### 1.3 ...") — ends skip
+                    if re.match(r"^#{2,4}\s+\d+\.\d*\s+", line):
+                        skipping = False
+                    # Also end skip for any h2 or higher-level heading
+                    if re.match(r"^##\s+", line):
+                        skipping = False
             if not skipping:
                 # 去掉标题前的编号（如 "### 1.3 规范文档" → "### 规范文档"）
                 line = re.sub(r"^(#{2,4})\s+[\d\.]+\s+", r"\1 ", line)
@@ -1108,7 +1121,12 @@ class ReporterAgent(BaseAgent):
         isolated_section = ""
         if isolated:
             isolated_section = f'<h4 style="margin-top:12px">孤立 Items（{len(isolated)} 个）</h4><table><tr><th>Item</th><th>类型</th></tr>{isolated_rows}</table>'
-        relations_modal_html = f'<table><tr><th>类型</th><th>数量</th></tr>{rel_rows}</table>{isolated_section}'
+        cycles = ai_structural.get("cycles", [])
+        cycles_section = ""
+        if cycles:
+            cycle_items = "".join(f"<li>{' → '.join(self._escape_html(n) for n in c)}</li>" for c in cycles)
+            cycles_section = f'<h4 style="margin-top:12px">循环依赖（{len(cycles)} 个）</h4><ul>{cycle_items}</ul>'
+        relations_modal_html = f'<table><tr><th>类型</th><th>数量</th></tr>{rel_rows}</table>{isolated_section}{cycles_section}'
 
         # ── 卡片3: 阶段分布（橙色） ──
         # 弹窗: 各阶段 item 数量 + 跨域 item 清单
