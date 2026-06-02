@@ -823,7 +823,7 @@ class ReporterAgent(BaseAgent):
         </main>
     </div>
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-    <script>mermaid.initialize({{startOnLoad:false,theme:'dark'}});</script>
+    <script>mermaid.initialize({{startOnLoad:true,theme:'dark'}});</script>
 </div><!-- /tab-ai -->'''
 
     # 已被 4 色卡取代、需从 Round 0 文本中过滤掉的标题关键词
@@ -1352,9 +1352,8 @@ class ReporterAgent(BaseAgent):
         <section id="ai-call-graph" class="section" data-title="调用关系图">
             <div class="section-header">
                 <h2>调用关系图</h2>
-                <button class="toggle-btn" data-target="ai-call-graph-content">折叠</button>
             </div>
-            <div id="ai-call-graph-content" class="section-content">
+            <div class="section-content">
                 <div class="mermaid">
 {mermaid_code}
                 </div>
@@ -3273,11 +3272,6 @@ class ReporterAgent(BaseAgent):
             if (pane) pane.classList.add('active');
             const btn = document.querySelector('.tab-btn[data-tab="' + tabName + '"]');
             if (btn) btn.classList.add('active');
-
-            // 切换到 AI tab 时触发 Mermaid 渲染（因为 tab 默认隐藏，Mermaid 无法计算尺寸）
-            if (tabName === 'ai' && typeof mermaid !== 'undefined') {{
-                setTimeout(() => mermaid.run(), 100);
-            }}
         }}
 
         // AI tab 导航跳转

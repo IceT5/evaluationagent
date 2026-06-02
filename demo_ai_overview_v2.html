@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI 概览 + 评分 Demo v3 — 修改理解确认</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #f0f4f8;
+            color: #2c3e50;
+            padding: 24px;
+            line-height: 1.6;
+        }
+
+        /* ── 标注说明 ── */
+        .annotation {
+            background: #fff8e1;
+            border-left: 4px solid #f39c12;
+            border-radius: 6px;
+            padding: 12px 16px;
+            margin-bottom: 20px;
+            font-size: 13px;
+            color: #7d5a00;
+        }
+        .annotation strong { color: #e67e22; }
+        .annotation .del { text-decoration: line-through; color: #aaa; }
+        .annotation .add { color: #27ae60; font-weight: 600; }
+
+        /* ── 分隔线 ── */
+        .section-divider {
+            border: none;
+            border-top: 2px dashed #d0dce8;
+            margin: 32px 0;
+        }
+        .section-title {
+            font-size: 18px;
+            font-weight: 700;
+            color: #1a2744;
+            margin-bottom: 16px;
+        }
+
+        /* ── 概览文本区 ── */
+        .overview-text {
+            background: #fff;
+            border-radius: 10px;
+            padding: 20px 24px;
+            margin-bottom: 24px;
+            border: 1px solid #d0dce8;
+            font-size: 14px;
+            color: #3a4a5c;
+        }
+        .overview-text h3 {
+            color: #2980b9;
+            font-size: 15px;
+            margin: 16px 0 6px;
+        }
+        .overview-text h3:first-child { margin-top: 0; }
+        .overview-text p { margin: 4px 0 8px; }
+        .overview-text ul { padding-left: 20px; }
+        .overview-text li { margin: 3px 0; }
+        .overview-text code {
+            background: #eef3f8;
+            padding: 1px 5px;
+            border-radius: 3px;
+            font-size: 13px;
+            color: #2471a3;
+        }
+
+        /* ── 4色统计卡 ── */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 16px;
+            margin-bottom: 24px;
+        }
+        .stat-card {
+            border-radius: 12px;
+            padding: 20px;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+        .stat-card:hover { transform: translateY(-4px); box-shadow: 0 8px 20px rgba(0,0,0,0.2); }
+        .stat-card.blue   { background: linear-gradient(135deg, #3498db, #2980b9); }
+        .stat-card.green  { background: linear-gradient(135deg, #2ecc71, #27ae60); }
+        .stat-card.orange { background: linear-gradient(135deg, #f39c12, #e67e22); }
+        .stat-card.purple { background: linear-gradient(135deg, #9b59b6, #8e44ad); }
+        .stat-value { font-size: 36px; font-weight: 700; color: #fff; margin-bottom: 6px; }
+        .stat-label { font-size: 13px; color: rgba(255,255,255,0.85); }
+        .stat-hint  { font-size: 11px; color: rgba(255,255,255,0.6); margin-top: 8px; }
+
+        /* ── 图表区 ── */
+        .charts-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            margin-bottom: 24px;
+        }
+        .chart-box {
+            background: #fff;
+            border-radius: 10px;
+            padding: 16px 20px;
+            border: 1px solid #d0dce8;
+        }
+        .chart-box h4 { color: #2980b9; font-size: 14px; margin-bottom: 10px; }
+        .radar-wrapper { position: relative; height: 240px; }
+        .radar-wrapper canvas { max-height: 240px; }
+        .domain-chart-wrapper { height: 240px; }
+        .overall-score {
+            position: absolute; top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center; pointer-events: none;
+        }
+        .overall-score .score-num { font-size: 24px; font-weight: 700; color: #1a2744; line-height: 1; }
+        .overall-score .score-label { font-size: 11px; color: #7f8c8d; margin-top: 2px; }
+
+        /* ── 评分表格 ── */
+        .scores-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 24px;
+            background: #fff;
+            border-radius: 10px;
+            overflow: hidden;
+            border: 1px solid #d0dce8;
+        }
+        .scores-table th {
+            background: #eef3f8;
+            padding: 10px 14px;
+            text-align: left;
+            font-size: 13px;
+            color: #2980b9;
+            font-weight: 600;
+        }
+        .scores-table td {
+            padding: 10px 14px;
+            font-size: 13px;
+            color: #3a4a5c;
+            border-top: 1px solid #eef3f8;
+            vertical-align: top;
+        }
+        .score-badge {
+            display: inline-block;
+            width: 32px; height: 32px;
+            border-radius: 50%;
+            text-align: center; line-height: 32px;
+            font-weight: 700; font-size: 14px;
+            color: #fff;
+        }
+        .score-7 { background: #2ecc71; }
+        .score-6 { background: #f39c12; }
+        .score-5 { background: #e74c3c; }
+
+        /* ── 弹窗 ── */
+        .modal-overlay {
+            display: none; position: fixed; inset: 0;
+            background: rgba(0,0,0,0.6); z-index: 1000;
+            align-items: center; justify-content: center;
+        }
+        .modal-overlay.active { display: flex; }
+        .modal-box {
+            background: #fff; border: 1px solid #d0dce8;
+            border-radius: 14px; padding: 24px;
+            width: 520px; max-height: 70vh;
+            display: flex; flex-direction: column;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+        }
+        .modal-header {
+            display: flex; justify-content: space-between;
+            align-items: center; margin-bottom: 16px; flex-shrink: 0;
+        }
+        .modal-header h3 { color: #1a2744; font-size: 16px; }
+        .modal-close {
+            background: none; border: none; color: #7f8c8d;
+            font-size: 22px; cursor: pointer; line-height: 1;
+        }
+        .modal-close:hover { color: #2c3e50; }
+        .modal-body { overflow-y: auto; flex: 1; }
+        .modal-body table { width: 100%; border-collapse: collapse; }
+        .modal-body th, .modal-body td {
+            padding: 8px 12px; text-align: left;
+            border-bottom: 1px solid #eef3f8; font-size: 13px;
+        }
+        .modal-body th { color: #2980b9; font-weight: 600; background: #f8fafc; }
+        .modal-body td { color: #3a4a5c; }
+        .modal-body ul { padding-left: 16px; }
+        .modal-body li {
+            padding: 6px 0; border-bottom: 1px solid #eef3f8;
+            font-size: 13px; color: #3a4a5c;
+        }
+        .modal-body li:last-child { border-bottom: none; }
+        .badge {
+            display: inline-block; padding: 2px 8px;
+            border-radius: 10px; font-size: 11px; font-weight: 600;
+        }
+        .badge.agent { background: #2980b9; color: #fff; }
+        .badge.skill { background: #27ae60; color: #fff; }
+        .badge.spec  { background: #8e44ad; color: #fff; }
+    </style>
+</head>
+<body>
+
+<!-- ══════════════════════════════════════════════
+     PART 1：概览章节 Demo
+     ══════════════════════════════════════════════ -->
+
+<div class="annotation">
+    <strong>【概览章节 修改理解】</strong><br>
+    Round 0 共有 7 个小节（1.1~1.7）。其中：<br>
+    &nbsp;&nbsp;• <span class="del">1.2 Agent/Skill/Config 数量与分布</span> → 被「AI Item 总数」卡片取代<br>
+    &nbsp;&nbsp;• <span class="del">1.4 调用关系密度（含孤立 item 清单）</span> → 被「调用关系」+「孤立 Items」卡片取代<br>
+    &nbsp;&nbsp;• <span class="del">1.6 调用关系类型分布</span> → 被「调用关系」卡片弹窗取代<br>
+    &nbsp;&nbsp;• <span class="del">1.7 循环依赖</span> → 被「循环依赖」卡片弹窗取代<br>
+    &nbsp;&nbsp;• <span class="add">保留</span> 1.1 项目 AI 工具化整体特点 / 1.3 规范文档覆盖情况 / 1.5 关键约束<br>
+    &nbsp;&nbsp;• <span class="add">同时移除</span> rel_supplement_html（调用关系类型分布 + 循环依赖的 HTML 表格），避免与卡片重复
+</div>
+
+<div class="section-title">概览章节（修改后效果）</div>
+
+<!-- 保留的 Round 0 文本：仅 1.1 / 1.3 / 1.5 -->
+<div class="overview-text">
+    <h3>项目 AI 工具化整体特点</h3>
+    <p>本项目主要采用了双平台混合的 AI 工具化架构，具体使用的框架/平台包括：</p>
+    <ul>
+        <li><strong>Claude (Anthropic)</strong>：包含 Agent 和 Skill 两种形态</li>
+        <li><strong>Codex (OpenAI)</strong>：仅包含 Agent 形态</li>
+    </ul>
+
+    <h3>规范文档覆盖情况</h3>
+    <p>当前检测到 2 个显式的规范文档：<code>AGENTS.md</code> 和 <code>CLAUDE.md</code>。
+    此外，<code>AGENTS.md</code> 中引用了两个外部规范文件：<code>CODING_GUIDELINES.md</code> 和 <code>CLAUDE.local.md</code>（如果存在），但这两个文件未在当前规范文档列表中作为独立项列出。</p>
+
+    <h3>关键约束</h3>
+    <ul>
+        <li><strong>编码规范强制执行</strong>：对所有代码更改（C++ 和 Python），必须读取并遵循 <code>CODING_GUIDELINES.md</code>。</li>
+        <li><strong>版权声明强制要求</strong>：所有新建文件必须包含 NVIDIA 版权头；修改现有文件时必须更新年份。</li>
+        <li><strong>本地配置优先级</strong>：如果 <code>CLAUDE.local.md</code> 文件存在，必须读取并尊重它，该文件包含用于补充共享指导的开发者特定覆盖配置。</li>
+    </ul>
+</div>
+
+<!-- 4色统计卡（取代 1.2 / 1.4 / 1.6 / 1.7） -->
+<div class="stats-grid">
+    <div class="stat-card blue" onclick="showModal('items')">
+        <div class="stat-value">42</div>
+        <div class="stat-label">AI Item 总数</div>
+        <div class="stat-hint">点击查看类型分布 →</div>
+    </div>
+    <div class="stat-card green" onclick="showModal('relations')">
+        <div class="stat-value">50</div>
+        <div class="stat-label">调用关系</div>
+        <div class="stat-hint">点击查看类型分布 →</div>
+    </div>
+    <div class="stat-card orange" onclick="showModal('isolated')">
+        <div class="stat-value">11</div>
+        <div class="stat-label">孤立 Items</div>
+        <div class="stat-hint">点击查看完整列表 →</div>
+    </div>
+    <div class="stat-card purple" onclick="showModal('cycles')">
+        <div class="stat-value">6</div>
+        <div class="stat-label">循环依赖</div>
+        <div class="stat-hint">点击查看完整列表 →</div>
+    </div>
+</div>
+
+<!-- 雷达图 + 柱状图 -->
+<div class="charts-row">
+    <div class="chart-box">
+        <h4>综合评分雷达图</h4>
+        <div class="radar-wrapper">
+            <canvas id="radarChart"></canvas>
+            <div class="overall-score">
+                <div class="score-num">6.4</div>
+                <div class="score-label">综合评分</div>
+            </div>
+        </div>
+    </div>
+    <div class="chart-box">
+        <h4>按域划分 Item 数量</h4>
+        <div class="domain-chart-wrapper">
+            <canvas id="domainChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<hr class="section-divider">
+
+<!-- ══════════════════════════════════════════════
+     PART 2：评分与建议章节 Demo
+     ══════════════════════════════════════════════ -->
+
+<div class="annotation">
+    <strong>【评分与建议章节 修改理解】</strong><br>
+    当前 <code>_generate_ai_summary_html</code> 只渲染了优势/不足/建议/补充观察，<span class="del">完全没有评分（scores）的渲染逻辑</span>。<br>
+    修改：在章节最顶部 <span class="add">新增评分表格</span>（维度 / 分值 / 说明），雷达图已在概览展示，这里展示完整文字说明。<br>
+    另外，「补充观察」里的孤立 items 和循环依赖已在卡片里展示，<span class="del">移除这两项冗余内容</span>，只保留 LLM 生成的 notable_observations。
+</div>
+
+<div class="section-title">评分与建议章节（修改后效果）</div>
+
+<!-- 新增：评分表格 -->
+<table class="scores-table">
+    <tr>
+        <th>维度</th>
+        <th>评分</th>
+        <th>说明</th>
+    </tr>
+    <tr>
+        <td>架构设计</td>
+        <td><span class="score-badge score-7">7</span></td>
+        <td>项目建立了 7 个清晰的功能域，Agent/Skill 分层设计合理——Agent 负责决策编排，Skill 负责具体执行。例如 exec-compile-specialist 作为路由型 Agent 将编译任务分发给 exec-local-compile 和 exec-slurm-compile，perf-optimization 作为纯协调 Skill 路由到 5 个专家。但存在 6 个循环依赖（如 exec-local-compile ↔ exec-slurm-compile、perf-host-analysis ↔ perf-host-optimization），以及 11 个孤立 items（26.2% 孤立率），跨平台双版本（Claude/Codex）间功能不一致，扣分 3 分。</td>
+    </tr>
+    <tr>
+        <td>模块化</td>
+        <td><span class="score-badge score-6">6</span></td>
+        <td>模块内聚性良好：内核开发域严格按技术栈隔离（kernel-cuda-specialist/CuTe/TileIR/Triton 互斥），性能分析域形成完整的测量-诊断-报告闭环。但存在明显耦合问题：6 处循环依赖（占 12% 关系），其中 exec-local-compile ↔ exec-slurm-compile 被标注为 CRITICAL 级别的无限递归风险；verify_workload.py 在两个 Skill 下存在代码副本，Architecture Reference 表在 3 处重复定义。</td>
+    </tr>
+    <tr>
+        <td>文档覆盖度</td>
+        <td><span class="score-badge score-7">7</span></td>
+        <td>顶层规范文档覆盖完整（AGENTS.md + CLAUDE.md），强制编码规范（CODING_GUIDELINES.md）和版权声明。单个 Skill 文档质量极高：kernel-triton-writing 包含 9 个 references 文档和 14 种错误处理方案；perf-host-analysis 提供了 5 项指标的二值阈值检测体系和真实 Llama 3.2 案例研究。但存在一致性问题：perf-host-analysis 的 YAML frontmatter dependencies 声明与实际调用关系不一致；ad-onboard-reviewer 的 Validation Checklist 存在跳号（G4→G6 缺 G5）。</td>
+    </tr>
+    <tr>
+        <td>复用性</td>
+        <td><span class="score-badge score-7">7</span></td>
+        <td>Skill 复用度高：kernel-triton-writing 被最多 4 个 items 调用；perf-workload-profiling 被 5 个 items 调用，是调用最多的 Skill；perf-nsight-compute-analysis 被 4 个 items 调用。但存在复用障碍：verify_workload.py 在两个 Skill 下存在副本导致同步风险；flashinfer-upgrade 和 ci-failure-retrieval 完全孤立，无法被自动化流程复用。</td>
+    </tr>
+    <tr>
+        <td>可维护性</td>
+        <td><span class="score-badge score-5">5</span></td>
+        <td>维护性问题较严重：perf-test-sync 的 Agent 提示词达 62K 字符，LLM 难以完整遵循；ad-model-onboard 约 42K 字符混合了主体流程和 Sharding IR 附录。硬编码问题普遍：ad-run-agent 的 GPU 忙等待无超时机制；perf-test-sync 硬编码 Qwen3 GPU-hours 断言值（36），用例变更会引发无限修复循环；ci-failure-retrieval 硬编码 Jenkins URL。</td>
+    </tr>
+</table>
+
+<!-- 弹窗 -->
+<div id="modal" class="modal-overlay" onclick="closeModal(event)">
+    <div class="modal-box" onclick="event.stopPropagation()">
+        <div class="modal-header">
+            <h3 id="modal-title"></h3>
+            <button class="modal-close" onclick="closeModal()">&times;</button>
+        </div>
+        <div class="modal-body" id="modal-body"></div>
+    </div>
+</div>
+
+<script>
+const modalData = {
+    items: {
+        title: 'Item 类型分布',
+        html: `<table>
+            <tr><th>类型</th><th>数量</th><th>占比</th></tr>
+            <tr><td>claude_skill</td><td>24</td><td>57.1%</td></tr>
+            <tr><td>claude_agent</td><td>12</td><td>28.6%</td></tr>
+            <tr><td>codex_agent</td><td>4</td><td>9.5%</td></tr>
+            <tr><td>spec_doc</td><td>2</td><td>4.8%</td></tr>
+            <tr><td><strong>合计</strong></td><td><strong>42</strong></td><td><strong>100%</strong></td></tr>
+        </table>`
+    },
+    relations: {
+        title: '调用关系类型分布',
+        html: `<table>
+            <tr><th>类型</th><th>数量</th></tr>
+            <tr><td>skill → agent</td><td>11</td></tr>
+            <tr><td>agent → skill</td><td>17</td></tr>
+            <tr><td>skill → skill</td><td>21</td></tr>
+            <tr><td>agent → agent</td><td>1</td></tr>
+            <tr><td><strong>合计</strong></td><td><strong>50</strong></td></tr>
+        </table>`
+    },
+    isolated: {
+        title: '孤立 Items（11 个）',
+        html: `<table>
+            <tr><th>Item</th><th>类型</th></tr>
+            <tr><td>AGENTS.md</td><td><span class="badge spec">spec_doc</span></td></tr>
+            <tr><td>CLAUDE.md</td><td><span class="badge spec">spec_doc</span></td></tr>
+            <tr><td>ad_debug_agent</td><td><span class="badge agent">codex_agent</span></td></tr>
+            <tr><td>ad_onboard_reviewer</td><td><span class="badge agent">codex_agent</span></td></tr>
+            <tr><td>ad_run_agent</td><td><span class="badge agent">codex_agent</span></td></tr>
+            <tr><td>ci-failure-retrieval</td><td><span class="badge skill">claude_skill</span></td></tr>
+            <tr><td>flashinfer-upgrade</td><td><span class="badge skill">claude_skill</span></td></tr>
+            <tr><td>kernel-cuda-specialist</td><td><span class="badge agent">claude_agent</span></td></tr>
+            <tr><td>onboard_update_reviewer</td><td><span class="badge agent">codex_agent</span></td></tr>
+            <tr><td>perf-test-sync</td><td><span class="badge agent">claude_agent</span></td></tr>
+            <tr><td>serve-config-guide</td><td><span class="badge skill">claude_skill</span></td></tr>
+        </table>`
+    },
+    cycles: {
+        title: '循环依赖（6 个）',
+        html: `<ul>
+            <li>ad-conf-check → ad-conf-check-update → ad-conf-check</li>
+            <li>perf-analysis → perf-profiling-specialist → perf-host-analysis → perf-analysis</li>
+            <li>perf-host-analysis → perf-host-optimization → perf-host-analysis</li>
+            <li>perf-torch-cuda-graphs → perf-torch-sync-free → perf-torch-cuda-graphs</li>
+            <li>exec-local-compile → exec-slurm-compile → exec-local-compile</li>
+            <li>ad-add-fusion-transformation → ad-graph-dump → ad-add-fusion-transformation</li>
+        </ul>`
+    }
+};
+
+function showModal(type) {
+    const d = modalData[type];
+    document.getElementById('modal-title').textContent = d.title;
+    document.getElementById('modal-body').innerHTML = d.html;
+    document.getElementById('modal').classList.add('active');
+}
+function closeModal(e) {
+    if (!e || e.target.id === 'modal')
+        document.getElementById('modal').classList.remove('active');
+}
+
+// 雷达图
+new Chart(document.getElementById('radarChart'), {
+    type: 'radar',
+    data: {
+        labels: ['架构设计', '模块化', '文档覆盖度', '复用性', '可维护性'],
+        datasets: [{
+            data: [7, 6, 7, 7, 5],
+            backgroundColor: 'rgba(52, 152, 219, 0.2)',
+            borderColor: '#3498db',
+            borderWidth: 2,
+            pointBackgroundColor: '#3498db',
+            pointRadius: 4,
+        }]
+    },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+            r: {
+                min: 0, max: 10,
+                ticks: { stepSize: 2, color: '#7f8c8d', font: { size: 10 } },
+                grid: { color: '#d0dce8' },
+                angleLines: { color: '#d0dce8' },
+                pointLabels: { color: '#3a4a5c', font: { size: 12 } }
+            }
+        }
+    }
+});
+
+// 柱状图
+new Chart(document.getElementById('domainChart'), {
+    type: 'bar',
+    data: {
+        labels: ['AutoDeploy 域', 'Kernel 开发域', '性能分析域', '性能优化域', '构建编译域', '工程规范域'],
+        datasets: [{
+            data: [13, 7, 6, 5, 3, 6],
+            backgroundColor: [
+                'rgba(52,152,219,0.8)', 'rgba(46,204,113,0.8)',
+                'rgba(155,89,182,0.8)', 'rgba(243,156,18,0.8)',
+                'rgba(231,76,60,0.8)',  'rgba(26,188,156,0.8)'
+            ],
+            borderRadius: 6,
+        }]
+    },
+    options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+            legend: { display: false },
+            tooltip: { callbacks: { label: ctx => ` ${ctx.raw} items` } }
+        },
+        scales: {
+            x: { ticks: { color: '#5a6a7a', font: { size: 11 } }, grid: { display: false } },
+            y: { ticks: { color: '#7f8c8d', stepSize: 2 }, grid: { color: '#e8eef4' }, beginAtZero: true }
+        }
+    }
+});
+</script>
+</body>
+</html>
