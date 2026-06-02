@@ -261,10 +261,11 @@ def _generate_round_1(items: List[Dict], relationships: Dict, project_name: str)
 
 ## 约束
 
-- 不得遗漏任何 item
+- 不得遗漏任何 item，即使不同平台的同名 item（如 claude_agent 与 codex_agent）功能相似，也必须全部纳入域划分
 - 域划分仅基于上方列出的 item 和调用关系
 - 不得编造未列出的 item 或调用关系
 - 仅使用上方阶段枚举表中的阶段名称
+- 校验行中 N 必须等于 M，否则补全后重新输出
 """
 
 
