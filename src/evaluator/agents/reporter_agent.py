@@ -1294,7 +1294,7 @@ class ReporterAgent(BaseAgent):
             sid = label.replace(" ", "_").replace("/", "_").replace(".", "_")
             # Use pinyin-friendly ASCII fallback for non-ASCII chars
             safe = "".join(c if c.isascii() and c.isalnum() else "_" for c in sid)
-            safe = safe.strip("_") or "subgraph"
+            safe = safe.strip("_") or "grp"  # "grp" avoids Mermaid reserved word "subgraph"
             return f"{safe}{suffix}"
 
         # Build Mermaid code with nested subgraphs

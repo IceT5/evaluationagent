@@ -443,7 +443,7 @@ class AIReportGenerationAgent(BaseAgent):
         def _safe_subgraph_id(label: str, suffix: str = "") -> str:
             sid = label.replace(" ", "_").replace("/", "_").replace(".", "_")
             safe = "".join(c if c.isascii() and c.isalnum() else "_" for c in sid)
-            safe = safe.strip("_") or "subgraph"
+            safe = safe.strip("_") or "grp"  # "grp" avoids Mermaid reserved word "subgraph"
             return f"{safe}{suffix}"
 
         # Generate nested subgraphs: phase → domain
