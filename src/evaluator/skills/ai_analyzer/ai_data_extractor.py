@@ -468,17 +468,46 @@ def _scan_special_files(root: Path, items: List[Dict]) -> None:
 
 
 def _scan_spec_docs(root: Path, items: List[Dict]) -> None:
+    """全树递归扫描规范文档文件（AGENTS.md, CLAUDE.md 等）。
+
+    扫描规则：
+    1. 根目录下的 spec 文件
+    2. 整个目录树中所有匹配的 spec 文件
+       - 排除位于 SKILL.md 所在目录（含子目录）内的文件（属于 skill 的 support_files）
+       - 已被 _scan_tool_dir 收录的同路径文件做去重跳过
+    """
+    # 收集所有含 SKILL.md 的目录（其子文件属于 skill 的 support_files，不应独立收录为 spec）
+    skill_dirs: set = set()
+    for skill_md in root.rglob("SKILL.md"):
+        skill_dirs.add(skill_md.parent)
+
+    # 去重：已收录的文件路径集合
+    existing_paths = {item["path"] for item in items}
+
     for name in SPEC_DOC_NAMES:
         # Root level
         doc = root / name
         if doc.exists():
+            doc_rel = str(doc.relative_to(root).as_posix())
+            if doc_rel not in existing_paths:
+                _add_spec_doc(root, doc, items)
+                existing_paths.add(doc_rel)
+        # 全树递归扫描（rglob）
+        for doc in root.rglob(name):
+            if not doc.is_file():
+                continue
+            # 跳过根目录（已在上面处理）
+            if doc.parent == root:
+                continue
+            # 跳过位于 SKILL.md 目录内的文件（属于 skill 的 support_files）
+            if any(doc.is_relative_to(sd) for sd in skill_dirs):
+                continue
+            # 去重
+            doc_rel = str(doc.relative_to(root).as_posix())
+            if doc_rel in existing_paths:
+                continue
             _add_spec_doc(root, doc, items)
-        # One level deep
-        for sub in root.iterdir():
-            if sub.is_dir() and not sub.name.startswith("."):
-                doc = sub / name
-                if doc.exists():
-                    _add_spec_doc(root, doc, items)
+            existing_paths.add(doc_rel)
 
 
 def _add_spec_doc(root: Path, doc: Path, items: List[Dict]) -> None:
