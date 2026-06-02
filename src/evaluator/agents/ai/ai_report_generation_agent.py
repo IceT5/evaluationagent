@@ -439,35 +439,23 @@ class AIReportGenerationAgent(BaseAgent):
         lines.append("```mermaid")
         lines.append("graph TD")
 
-        # Build safe subgraph ID from Chinese name
-        def _safe_subgraph_id(label: str, suffix: str = "") -> str:
-            sid = label.replace(" ", "_").replace("/", "_").replace(".", "_")
-            safe = "".join(c if c.isascii() and c.isalnum() else "_" for c in sid)
-            safe = safe.strip("_") or "grp"  # "grp" avoids Mermaid reserved word "subgraph"
-            return f"{safe}{suffix}"
-
         # Generate nested subgraphs: phase → domain
-        phase_idx = 0
+        # Mermaid 11: use label directly without explicit ID for nested subgraphs
         for phase_name, domain_map in phase_domain_items.items():
-            phase_id = _safe_subgraph_id(phase_name, f"_{phase_idx}")
-            lines.append(f'    subgraph {phase_id}["{phase_name}"]')
-            domain_idx = 0
+            lines.append(f'    subgraph "{phase_name}"')
             for domain_name, item_names in domain_map.items():
                 if domain_name:
-                    domain_id = _safe_subgraph_id(domain_name, f"_{phase_idx}_{domain_idx}")
-                    lines.append(f'        subgraph {domain_id}["{domain_name}"]')
+                    lines.append(f'        subgraph "{domain_name}"')
                     for item_name in item_names:
                         safe_id = name_to_id[item_name]
                         lines.append(f'            {safe_id}["{item_name}"]')
                     lines.append("        end")
-                    domain_idx += 1
                 else:
                     # No domain, items directly under phase
                     for item_name in item_names:
                         safe_id = name_to_id[item_name]
                         lines.append(f'        {safe_id}["{item_name}"]')
             lines.append("    end")
-            phase_idx += 1
 
         # Generate edges (deduplicated, map cross-platform variants to canonical name)
         norm_to_canonical = {norm: name for name in item_phase_map for norm in [_normalize(name)]}

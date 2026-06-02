@@ -1298,27 +1298,22 @@ class ReporterAgent(BaseAgent):
             return f"{safe}{suffix}"
 
         # Build Mermaid code with nested subgraphs
+        # Mermaid 11: use label directly without explicit ID for nested subgraphs
         mermaid_lines = ["graph TD"]
-        phase_idx = 0
         for phase_name, domain_map in phase_domain_items.items():
-            phase_id = _safe_subgraph_id(phase_name, f"_{phase_idx}")
-            mermaid_lines.append(f'    subgraph {phase_id}["{phase_name}"]')
-            domain_idx = 0
+            mermaid_lines.append(f'    subgraph "{phase_name}"')
             for domain_name, item_names in domain_map.items():
                 if domain_name:
-                    domain_id = _safe_subgraph_id(domain_name, f"_{phase_idx}_{domain_idx}")
-                    mermaid_lines.append(f'        subgraph {domain_id}["{domain_name}"]')
+                    mermaid_lines.append(f'        subgraph "{domain_name}"')
                     for item_name in item_names:
                         safe_id = name_to_id[item_name]
                         mermaid_lines.append(f'            {safe_id}["{item_name}"]')
                     mermaid_lines.append("        end")
-                    domain_idx += 1
                 else:
                     for item_name in item_names:
                         safe_id = name_to_id[item_name]
                         mermaid_lines.append(f'        {safe_id}["{item_name}"]')
             mermaid_lines.append("    end")
-            phase_idx += 1
 
         # Generate edges (deduplicated, map cross-platform variants to canonical name)
         norm_to_canonical = {}
