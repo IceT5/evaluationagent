@@ -1241,62 +1241,113 @@ class ReporterAgent(BaseAgent):
         if not all_pairs or not phases:
             return ""
 
-        # Build name → phase mapping
+        # Normalize name for cross-platform dedup (hyphen ↔ underscore)
+        def _normalize(name: str) -> str:
+            return name.lower().replace("-", "").replace("_", "").replace(".", "")
+
+        # Build name → (phase, domain) mapping, deduplicate cross-platform variants
         item_phase_map = {}
+        item_domain_map = {}
+        seen_normalized = {}  # normalized → first seen name
+
         for phase in phases:
+            phase_name = phase["name"]
             if phase.get("has_domains"):
                 for domain in phase.get("domains", []):
+                    domain_name = domain["name"]
                     for item in domain.get("items", []):
-                        item_phase_map[item["name"]] = phase["name"]
+                        name = item["name"]
+                        norm = _normalize(name)
+                        if norm in seen_normalized:
+                            continue  # Skip cross-platform duplicate
+                        seen_normalized[norm] = name
+                        item_phase_map[name] = phase_name
+                        item_domain_map[name] = domain_name
             else:
                 for item in phase.get("items", []):
-                    item_phase_map[item["name"]] = phase["name"]
+                    name = item["name"]
+                    norm = _normalize(name)
+                    if norm in seen_normalized:
+                        continue
+                    seen_normalized[norm] = name
+                    item_phase_map[name] = phase_name
+                    item_domain_map[name] = ""
 
-        # Build unique name → safe_id mapping (handle collisions)
+        # Build unique name → safe_id mapping
         name_to_id = {}
-        id_counts = {}
         for name in item_phase_map:
-            base_id = name.replace("-", "_").replace(" ", "_").replace(".", "_")
-            if base_id not in id_counts:
-                name_to_id[name] = base_id
-                id_counts[base_id] = 1
-            else:
-                id_counts[base_id] += 1
-                name_to_id[name] = f"{base_id}_{id_counts[base_id]}"
+            safe_id = name.replace("-", "_").replace(" ", "_").replace(".", "_")
+            name_to_id[name] = safe_id
 
-        # Group items by phase
-        phase_items = {}
+        # Group items by phase, then by domain within phase
+        phase_domain_items = {}
         for name, phase_name in item_phase_map.items():
-            phase_items.setdefault(phase_name, []).append(name)
+            domain_name = item_domain_map.get(name, "")
+            if phase_name not in phase_domain_items:
+                phase_domain_items[phase_name] = {}
+            if domain_name not in phase_domain_items[phase_name]:
+                phase_domain_items[phase_name][domain_name] = []
+            phase_domain_items[phase_name][domain_name].append(name)
 
-        # Build Mermaid code
+        # Build safe subgraph ID from Chinese name
+        def _safe_subgraph_id(label: str, suffix: str = "") -> str:
+            sid = label.replace(" ", "_").replace("/", "_").replace(".", "_")
+            # Use pinyin-friendly ASCII fallback for non-ASCII chars
+            safe = "".join(c if c.isascii() and c.isalnum() else "_" for c in sid)
+            safe = safe.strip("_") or "subgraph"
+            return f"{safe}{suffix}"
+
+        # Build Mermaid code with nested subgraphs
         mermaid_lines = ["graph TD"]
-        for phase_name, item_names in phase_items.items():
-            mermaid_lines.append(f'    subgraph "{phase_name}"')
-            for item_name in item_names:
-                safe_id = name_to_id[item_name]
-                mermaid_lines.append(f'        {safe_id}["{item_name}"]')
+        phase_idx = 0
+        for phase_name, domain_map in phase_domain_items.items():
+            phase_id = _safe_subgraph_id(phase_name, f"_{phase_idx}")
+            mermaid_lines.append(f'    subgraph {phase_id}["{phase_name}"]')
+            domain_idx = 0
+            for domain_name, item_names in domain_map.items():
+                if domain_name:
+                    domain_id = _safe_subgraph_id(domain_name, f"_{phase_idx}_{domain_idx}")
+                    mermaid_lines.append(f'        subgraph {domain_id}["{domain_name}"]')
+                    for item_name in item_names:
+                        safe_id = name_to_id[item_name]
+                        mermaid_lines.append(f'            {safe_id}["{item_name}"]')
+                    mermaid_lines.append("        end")
+                    domain_idx += 1
+                else:
+                    for item_name in item_names:
+                        safe_id = name_to_id[item_name]
+                        mermaid_lines.append(f'        {safe_id}["{item_name}"]')
             mermaid_lines.append("    end")
+            phase_idx += 1
 
-        # Generate edges (deduplicated)
+        # Generate edges (deduplicated, map cross-platform variants to canonical name)
+        norm_to_canonical = {}
+        for name in item_phase_map:
+            norm_to_canonical[_normalize(name)] = name
+
         seen_edges = set()
         for pair in all_pairs:
             src_name = pair.get("from", "")
             tgt_name = pair.get("to", "")
             if not src_name or not tgt_name:
                 continue
-            if src_name not in name_to_id or tgt_name not in name_to_id:
+            # Map to canonical name if cross-platform variant
+            src_canonical = norm_to_canonical.get(_normalize(src_name), src_name)
+            tgt_canonical = norm_to_canonical.get(_normalize(tgt_name), tgt_name)
+            if src_canonical not in name_to_id or tgt_canonical not in name_to_id:
                 continue
-            src = name_to_id[src_name]
-            tgt = name_to_id[tgt_name]
+            src = name_to_id[src_canonical]
+            tgt = name_to_id[tgt_canonical]
+            if src == tgt:
+                continue  # Skip self-loops from cross-platform variants
             edge_key = (src, tgt)
             if edge_key in seen_edges:
                 continue
             seen_edges.add(edge_key)
-            src_phase = item_phase_map.get(src_name)
-            tgt_phase = item_phase_map.get(tgt_name)
+            src_phase = item_phase_map.get(src_canonical)
+            tgt_phase = item_phase_map.get(tgt_canonical)
             if src_phase and tgt_phase and src_phase != tgt_phase:
-                mermaid_lines.append(f"    {src} -.->|跨阶段/域| {tgt}")
+                mermaid_lines.append(f"    {src} -.->|跨阶段| {tgt}")
             else:
                 mermaid_lines.append(f"    {src} --> {tgt}")
 
