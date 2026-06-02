@@ -1234,28 +1234,49 @@ class ReporterAgent(BaseAgent):
                 for item in phase.get("items", []):
                     item_phase_map[item["name"]] = phase["name"]
 
+        # Build unique name → safe_id mapping (handle collisions)
+        name_to_id = {}
+        id_counts = {}
+        for name in item_phase_map:
+            base_id = name.replace("-", "_").replace(" ", "_").replace(".", "_")
+            if base_id not in id_counts:
+                name_to_id[name] = base_id
+                id_counts[base_id] = 1
+            else:
+                id_counts[base_id] += 1
+                name_to_id[name] = f"{base_id}_{id_counts[base_id]}"
+
         # Group items by phase
-        phase_items: dict = {}
+        phase_items = {}
         for name, phase_name in item_phase_map.items():
             phase_items.setdefault(phase_name, []).append(name)
 
         # Build Mermaid code
         mermaid_lines = ["graph TD"]
         for phase_name, item_names in phase_items.items():
-            safe_phase = phase_name.replace(" ", "_").replace("/", "_")
             mermaid_lines.append(f'    subgraph "{phase_name}"')
             for item_name in item_names:
-                safe_id = item_name.replace("-", "_").replace(" ", "_")
+                safe_id = name_to_id[item_name]
                 mermaid_lines.append(f'        {safe_id}["{item_name}"]')
             mermaid_lines.append("    end")
 
+        # Generate edges (deduplicated)
+        seen_edges = set()
         for pair in all_pairs:
-            src = pair.get("from", "").replace("-", "_").replace(" ", "_")
-            tgt = pair.get("to", "").replace("-", "_").replace(" ", "_")
-            if not src or not tgt:
+            src_name = pair.get("from", "")
+            tgt_name = pair.get("to", "")
+            if not src_name or not tgt_name:
                 continue
-            src_phase = item_phase_map.get(pair.get("from", ""))
-            tgt_phase = item_phase_map.get(pair.get("to", ""))
+            if src_name not in name_to_id or tgt_name not in name_to_id:
+                continue
+            src = name_to_id[src_name]
+            tgt = name_to_id[tgt_name]
+            edge_key = (src, tgt)
+            if edge_key in seen_edges:
+                continue
+            seen_edges.add(edge_key)
+            src_phase = item_phase_map.get(src_name)
+            tgt_phase = item_phase_map.get(tgt_name)
             if src_phase and tgt_phase and src_phase != tgt_phase:
                 mermaid_lines.append(f"    {src} -.->|跨阶段/域| {tgt}")
             else:
