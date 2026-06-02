@@ -787,4 +787,72 @@ class AILLMInvocationAgent(BaseAgent):
                 name = item.get("name", "")
                 if name in item_desc_map:
                     item["description"] = item_desc_map[name]
+
+        # Auto-attach cross-platform siblings:
+        # If LLM mapped "ad-debug-agent" but not "ad_debug_agent",
+        # find the unmapped sibling and add it to the same domain.
+        self._attach_cross_platform_siblings(domain_mapping, ai_data)
+
         return domain_mapping
+
+    def _attach_cross_platform_siblings(self, domain_mapping: Dict, ai_data: Dict) -> None:
+        """对 domain_mapping 中未覆盖的 item，查找已映射的同逻辑 item，自动归入同一域"""
+        all_items = ai_data.get("items", [])
+
+        # Collect all mapped names
+        mapped_names = set()
+        for domain in domain_mapping.get("domains", []):
+            for item in domain.get("items", []):
+                mapped_names.add(item.get("name", ""))
+        for phase in domain_mapping.get("ungrouped_phases", []):
+            for item in phase.get("items", []):
+                mapped_names.add(item.get("name", ""))
+
+        # Find unmapped items
+        unmapped = [i for i in all_items if i.get("name", "") not in mapped_names]
+        if not unmapped:
+            return
+
+        # Build normalized lookup: normalized_name → (mapped_name, domain_index, phase_index)
+        # Use a simple normalization: lowercase + remove separators (- _ .)
+        def _normalize(name):
+            return name.lower().replace("-", "").replace("_", "").replace(".", "")
+
+        # Build lookup from mapped items to their location in domain_mapping
+        mapped_norm_to_location = {}
+        for di, domain in enumerate(domain_mapping.get("domains", [])):
+            for item in domain.get("items", []):
+                norm = _normalize(item.get("name", ""))
+                if norm:
+                    mapped_norm_to_location[norm] = ("domains", di)
+        for pi, phase in enumerate(domain_mapping.get("ungrouped_phases", [])):
+            for item in phase.get("items", []):
+                norm = _normalize(item.get("name", ""))
+                if norm:
+                    mapped_norm_to_location[norm] = ("ungrouped_phases", pi)
+
+        # For each unmapped item, try to find a mapped sibling
+        attached = 0
+        for item in unmapped:
+            norm = _normalize(item.get("name", ""))
+            location = mapped_norm_to_location.get(norm)
+            if not location:
+                continue
+
+            container_key, idx = location
+            if container_key == "domains":
+                domain_mapping["domains"][idx].setdefault("items", []).append({
+                    "name": item.get("name", ""),
+                    "type": item.get("type", ""),
+                    "description": item.get("description", ""),
+                })
+            else:
+                domain_mapping["ungrouped_phases"][idx].setdefault("items", []).append({
+                    "name": item.get("name", ""),
+                    "type": item.get("type", ""),
+                    "description": item.get("description", ""),
+                })
+            attached += 1
+
+        if attached:
+            print(f"  [AIInvoke] 跨平台同名补充: {attached} 个 item 自动归入已映射的域")

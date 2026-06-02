@@ -58,13 +58,8 @@ class AIStageOrganizationAgent(BaseAgent):
         assembled = state.get("ai_assembled_data") or {}
         cards = state.get("ai_item_summary_cards") or []
 
-        # Build item lookup (normalize names: treat hyphens and underscores as equivalent)
+        # Build item lookup
         card_lookup = {c["name"]: c for c in cards}
-        # Also add normalized keys for cross-platform matching
-        # e.g., if LLM outputs "ad-debug-agent" but card has "ad_debug_agent"
-        normalized_card_lookup = {}
-        for c in cards:
-            normalized_card_lookup[c["name"].replace("-", "_")] = c
 
         # Phase order from PHASE_DEFINITIONS
         phase_order = [name for name, _ in PHASE_DEFINITIONS]
@@ -82,8 +77,7 @@ class AIStageOrganizationAgent(BaseAgent):
             for item_ref in domain.get("items", []):
                 if _is_excluded_type(item_ref):
                     continue
-                name = item_ref.get("name", "")
-                card = card_lookup.get(name) or normalized_card_lookup.get(name.replace("-", "_")) or {}
+                card = card_lookup.get(item_ref.get("name", ""), {})
                 domain_items.append(_build_item_dict(item_ref, card))
 
             phase_map[phase_name]["domains"].append({
@@ -102,8 +96,7 @@ class AIStageOrganizationAgent(BaseAgent):
             for item_ref in phase.get("items", []):
                 if _is_excluded_type(item_ref):
                     continue
-                name = item_ref.get("name", "")
-                card = card_lookup.get(name) or normalized_card_lookup.get(name.replace("-", "_")) or {}
+                card = card_lookup.get(item_ref.get("name", ""), {})
                 phase_map[phase_name]["ungrouped_items"].append(
                     _build_item_dict(item_ref, card)
                 )
