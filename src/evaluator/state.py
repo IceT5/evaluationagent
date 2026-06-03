@@ -118,6 +118,8 @@ class EvaluatorState(TypedDict, total=False):
     analysis_summary: Annotated[Optional[Dict], keep_last]
     cicd_rounds_data: Annotated[Optional[Dict[str, Any]], keep_last]
     cicd_batch_outputs_data: Annotated[Optional[Dict[str, Any]], keep_last]
+    _parsed_main_data: Annotated[Optional[Dict[str, Any]], keep_last]  # MultiRound → BatchInputBuild 传递
+    _round_responses: Annotated[Optional[List[str]], keep_last]  # MultiRound → Batch 传递
     batch_input_context: Annotated[Optional[Dict[str, Any]], keep_last]
     cicd_assembled_data: Annotated[Optional[Dict[str, Any]], keep_last]
     cicd_retry_result: Annotated[Optional[Dict[str, Any]], keep_last]
