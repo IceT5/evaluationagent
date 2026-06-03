@@ -92,8 +92,9 @@ class AIQualityCheckAgent(BaseAgent):
         }
 
     def _check_item_coverage(self, items: List[Dict], cards: List[Dict]) -> Dict:
-        expected = {i["name"] for i in items}
-        analyzed = {c["name"] for c in cards}
+        # 排除 spec_doc 类型（规范文档不强制覆盖）
+        expected = {i["name"] for i in items if i.get("type") != "spec_doc"}
+        analyzed = {c["name"] for c in cards if c.get("type") != "spec_doc"}
         missing = expected - analyzed
         coverage = len(analyzed) / len(expected) if expected else 1.0
         return {
