@@ -1760,5 +1760,364 @@ class LLMInvocationAgent(BaseAgent):
         
         if len(cleaned) != len(content):
             print(f"    [Clean] 清理了 {len(content) - len(cleaned)} 字符的残留标题")
-        
+
         return cleaned
+
+
+class LLMMultiRoundAgent(LLMInvocationAgent):
+    """只执行多轮对话的 Agent
+
+    从 LLMInvocationAgent 拆分出来，专门执行 rounds 阶段。
+    在 check_multi_round 之前运行，避免 rounds 质量问题导致 batch token 浪费。
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="LLMMultiRoundAgent",
+            description="执行 CI/CD 多轮对话（rounds only）",
+            inputs=["project_path", "ci_data", "main_rounds", "main_system_prompt", "strategy"],
+            outputs=["cicd_rounds_data", "_parsed_main_data", "_round_responses", "key_configs"],
+        )
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """只执行多轮对话，不执行 batch"""
+        strategy = state.get("strategy")
+        ci_data = state.get("ci_data") or {}
+
+        if strategy == "skip":
+            return {
+                **state,
+                "cicd_rounds_data": {
+                    "schema_version": "v1",
+                    "rounds": [],
+                    "diagnostics": [],
+                },
+                "_parsed_main_data": {},
+                "_round_responses": [],
+                "key_configs": [],
+            }
+
+        main_rounds = state.get("main_rounds", [])
+        main_system_prompt = state.get("main_system_prompt", "")
+
+        if not main_rounds:
+            print("  [MultiRound] 警告：没有 main_rounds")
+            return {
+                **state,
+                "cicd_rounds_data": {
+                    "schema_version": "v1",
+                    "rounds": [],
+                    "diagnostics": ["No main_rounds provided"],
+                },
+                "_parsed_main_data": {},
+                "_round_responses": [],
+                "key_configs": [],
+            }
+
+        print(f"  [MultiRound] 开始 {len(main_rounds)} 轮对话...")
+
+        # 执行多轮对话
+        try:
+            main_response = self._execute_multi_round(main_rounds, main_system_prompt)
+        except InterruptException:
+            raise
+        except Exception as e:
+            print(f"  [MultiRound] 执行失败: {e}")
+            return {
+                **state,
+                "cicd_rounds_data": {
+                    "schema_version": "v1",
+                    "rounds": [],
+                    "diagnostics": [f"Multi-round execution failed: {str(e)}"],
+                },
+                "_parsed_main_data": {},
+                "_round_responses": [],
+                "key_configs": [],
+            }
+
+        # 提取解析结果
+        parsed_main_data = main_response.get("parsed_data", {}) if main_response else {}
+        round_responses = main_response.get("round_responses", []) if main_response else []
+        round_durations = main_response.get("round_durations", []) if main_response else []
+
+        # 构建 cicd_rounds_data
+        cicd_rounds_data = {
+            "schema_version": "v1",
+            "rounds": [
+                {
+                    "round_id": f"round_{idx}",
+                    "stage_type": stage_type,
+                    "raw_response": response,
+                    "parsed_artifacts": (
+                        {"overview": parsed_main_data.get("overview")}
+                        if idx == 0 else
+                        {"stage_division": parsed_main_data.get("stage_division")}
+                        if idx == 1 else
+                        {"architecture_json": parsed_main_data.get("architecture_json")}
+                        if idx == 2 else
+                        {"architecture_diagram": parsed_main_data.get("architecture_diagram")}
+                        if idx == 3 else
+                        {"call_tree": parsed_main_data.get("call_tree")}
+                    ),
+                    "protocol_status": "ok" if response else "invalid",
+                    "errors": [],
+                    "duration": round_durations[idx] if idx < len(round_durations) else "",
+                }
+                for idx, (response, stage_type) in enumerate(
+                    zip(
+                        round_responses,
+                        ["overview", "stage_division", "architecture_json", "architecture_diagram", "call_tree"],
+                    )
+                )
+            ],
+            "diagnostics": parsed_main_data.get("parse_warnings", []),
+        }
+
+        # 从多轮响应中提取 key_configs
+        key_configs = self._extract_key_configs_from_responses([main_response] if main_response else [])
+
+        print(f"  [MultiRound] 完成，产出 {len(cicd_rounds_data['rounds'])} 轮数据")
+
+        return {
+            **state,
+            "cicd_rounds_data": cicd_rounds_data,
+            "_parsed_main_data": parsed_main_data,
+            "_round_responses": round_responses,
+            "key_configs": key_configs,
+        }
+
+
+class LLMBatchAgent(LLMInvocationAgent):
+    """只执行 batch 分析的 Agent
+
+    从 LLMInvocationAgent 拆分出来，专门执行 batch 阶段。
+    在 build_batch_input 之后运行，确保 batch 输入契约已验证。
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="LLMBatchAgent",
+            description="执行 CI/CD batch 分析（batch only）",
+            inputs=["project_path", "ci_data", "batch_files", "batch_inputs", "_round_responses"],
+            outputs=["cicd_batch_outputs_data", "workflow_details_data", "script_analysis_data",
+                     "llm_responses", "merged_response"],
+        )
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """只执行 batch 分析，不执行多轮对话"""
+        strategy = state.get("strategy")
+        ci_data = state.get("ci_data") or {}
+        batch_files = state.get("batch_files", [])
+        batch_inputs = state.get("batch_inputs", [])
+        storage_dir = state.get("storage_dir")
+
+        if strategy == "skip":
+            return {
+                **state,
+                "cicd_batch_outputs_data": {
+                    "schema_version": "v1",
+                    "batches": [],
+                    "diagnostics": [],
+                },
+                "workflow_details_data": {
+                    "schema_version": "v1",
+                    "workflow_entries": {},
+                    "diagnostics": [],
+                },
+                "script_analysis_data": {
+                    "schema_version": "v1",
+                    "scripts_present": False,
+                    "scripts_section_markdown": "## 脚本目录索引\n\n未检测到独立脚本文件。\n",
+                    "key_config_markdown": "### 关键配置\n\n未识别到关键配置。\n",
+                    "key_config_entries": [],
+                    "diagnostics": [],
+                },
+                "llm_responses": [],
+                "merged_response": "",
+            }
+
+        if not batch_files and not batch_inputs:
+            print("  [Batch] 警告：没有 batch_files 或 batch_inputs")
+            return {
+                **state,
+                "cicd_batch_outputs_data": {
+                    "schema_version": "v1",
+                    "batches": [],
+                    "diagnostics": ["No batch inputs provided"],
+                },
+                "workflow_details_data": {
+                    "schema_version": "v1",
+                    "workflow_entries": {},
+                    "diagnostics": [],
+                },
+                "script_analysis_data": {
+                    "schema_version": "v1",
+                    "scripts_present": False,
+                    "scripts_section_markdown": "## 脚本目录索引\n\n未检测到独立脚本文件。\n",
+                    "key_config_markdown": "### 关键配置\n\n未识别到关键配置。\n",
+                    "key_config_entries": [],
+                    "diagnostics": [],
+                },
+                "llm_responses": state.get("_round_responses", []),
+                "merged_response": "",
+            }
+
+        print(f"  [Batch] 开始执行 {len(batch_files)} 个 batch...")
+
+        # 执行 batch
+        enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
+        project_path = state.get("project_path") or ""
+
+        try:
+            batch_responses = self._hybrid_batch_call(
+                batch_files, ci_data, enable_tool_use, project_path, batch_inputs
+            )
+        except InterruptException:
+            raise
+        except Exception as e:
+            print(f"  [Batch] 执行失败: {e}")
+            batch_responses = []
+
+        # 构建 cicd_batch_outputs_data
+        cicd_batch_outputs_data = {
+            "schema_version": "v1",
+            "batches": [
+                {
+                    "batch_id": f"batch_{idx}",
+                    "prompt_path": response.get("prompt_path"),
+                    "response": response.get("response", ""),
+                    "success": response.get("success", False),
+                    "error": response.get("error"),
+                    "index": response.get("index", idx),
+                    "batch_type": next((meta.get("batch_type") for meta in batch_inputs if meta.get("path") == response.get("prompt_path")), ""),
+                }
+                for idx, response in enumerate(batch_responses, start=1)
+            ],
+            "diagnostics": [],
+        }
+
+        # 处理 batch 响应，提取 workflow_details 和 script_analysis
+        output_dir = Path(storage_dir) if storage_dir else Path(str(state.get("project_path", ".")))
+        cicd_dir = output_dir / "cicd"
+        cicd_dir.mkdir(parents=True, exist_ok=True)
+
+        workflow_details_data = {
+            "schema_version": "v1",
+            "workflow_entries": {},
+            "diagnostics": [],
+        }
+        script_analysis_data = {
+            "schema_version": "v1",
+            "scripts_present": False,
+            "scripts_section_markdown": "",
+            "key_config_markdown": "",
+            "key_config_detailed_analysis": "",
+            "key_config_table_groups": [],
+            "key_config_subsections_list": [],
+            "key_config_entries": [],
+            "call_relation_subsections": [],
+            "optimization_subsections": [],
+            "diagnostics": [],
+        }
+
+        for batch in cicd_batch_outputs_data["batches"]:
+            prompt_path = batch.get("prompt_path", "")
+            batch_response = batch.get("response", "")
+            if not batch_response:
+                continue
+
+            if _is_script_batch(prompt_path, batch):
+                extracted = _extract_script_analysis_data(batch_response)
+                script_analysis_data["scripts_present"] = True
+                if extracted.get("scripts_section_markdown"):
+                    script_analysis_data["scripts_section_markdown"] = extracted["scripts_section_markdown"]
+                if extracted.get("key_config_markdown"):
+                    script_analysis_data["key_config_markdown"] = extracted["key_config_markdown"]
+                if extracted.get("key_config_entries"):
+                    script_analysis_data["key_config_entries"].extend(extracted["key_config_entries"])
+
+                header = extracted.get("key_config_main_table_header", "")
+                rows = extracted.get("key_config_main_table_rows", [])
+                if header and rows:
+                    groups = script_analysis_data["key_config_table_groups"]
+                    matched = next((g for g in groups if g["header"] == header), None)
+                    if matched:
+                        matched["rows"].extend(rows)
+                    else:
+                        groups.append({"header": header, "rows": list(rows)})
+
+                subsections = extracted.get("key_config_subsections", "")
+                if subsections:
+                    _sub_kws = ['脚本调用关系', '配置优化建议', '脚本配置优化建议', '关键配置详细分析']
+                    individual = re.split(
+                        r'(?=^[^\n]*(?:' + '|'.join(_sub_kws) + r')[^\n]*$)',
+                        subsections, flags=re.MULTILINE,
+                    )
+                    for sub in individual:
+                        sub = sub.strip()
+                        if sub:
+                            script_analysis_data["key_config_subsections_list"].append(sub)
+            else:
+                workflow_details = _extract_batch_workflow_details(batch_response)
+                workflow_details_data["workflow_entries"].update(workflow_details)
+
+        # 填充默认值
+        if not script_analysis_data["scripts_section_markdown"]:
+            script_analysis_data["scripts_section_markdown"] = "## 脚本目录索引\n\n未检测到独立脚本文件。\n"
+        if not script_analysis_data["key_config_markdown"]:
+            script_analysis_data["key_config_markdown"] = "### 关键配置\n\n未识别到关键配置。\n"
+
+        # 重建 key_config_detailed_analysis
+        detailed_parts = ["## 关键配置详细分析"]
+        call_relation_subsections = []
+        optimization_subsections = []
+
+        for group in script_analysis_data["key_config_table_groups"]:
+            header = group["header"]
+            rows = group["rows"]
+            col_count = header.count('|') - 1
+            separator = '|' + '|'.join(['------'] * col_count) + '|'
+            detailed_parts.append(header)
+            detailed_parts.append(separator)
+            detailed_parts.extend(rows)
+            detailed_parts.append("")
+
+        for subsection in script_analysis_data["key_config_subsections_list"]:
+            first_line = subsection.split('\n')[0] if subsection else ''
+            if any(kw in first_line for kw in ['脚本调用关系', '配置优化建议', '脚本配置优化建议']):
+                if '调用关系' in first_line:
+                    call_relation_subsections.append(subsection)
+                else:
+                    optimization_subsections.append(subsection)
+            else:
+                detailed_parts.append(subsection)
+                detailed_parts.append("")
+
+        rebuilt = "\n".join(detailed_parts).strip()
+        script_analysis_data["key_config_detailed_analysis"] = rebuilt if len(detailed_parts) > 1 else ""
+        script_analysis_data["call_relation_subsections"] = call_relation_subsections
+        script_analysis_data["optimization_subsections"] = optimization_subsections
+
+        # 合并 responses（round + batch）
+        round_responses = state.get("_round_responses", [])
+        all_responses = round_responses + batch_responses
+
+        # 合并响应内容
+        merged_response = self._merge_responses(all_responses, ci_data, state.get("ci_data_path") or "")
+
+        # 保存合并后的响应
+        response_path = cicd_dir / "llm_response.md"
+        response_path.write_text(merged_response, encoding="utf-8")
+
+        print(f"  [Batch] 完成，处理了 {len(cicd_batch_outputs_data['batches'])} 个 batch")
+
+        return {
+            **state,
+            "cicd_batch_outputs_data": cicd_batch_outputs_data,
+            "workflow_details_data": workflow_details_data,
+            "script_analysis_data": script_analysis_data,
+            "llm_responses": all_responses,
+            "merged_response": merged_response,
+        }

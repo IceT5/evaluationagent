@@ -39,6 +39,11 @@ class MultiRoundCheckAgent(BaseAgent):
 
         failures = self._validate_rounds(rounds)
 
+        # 如果基础结构检查通过，再检查 workflow 覆盖率
+        if not failures:
+            coverage_failures = self._check_workflow_coverage(rounds, state)
+            failures.extend(coverage_failures)
+
         if not failures:
             failed_rounds: List[int] = []
             print(f"  [MultiRoundCheck] 通过 (校验 {len(rounds)} 个 round)")
@@ -139,3 +144,53 @@ class MultiRoundCheckAgent(BaseAgent):
             return True, ""
 
         return True, ""
+
+    def _check_workflow_coverage(self, rounds: List[Dict[str, Any]], state: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """检查 workflow 覆盖率：architecture_json 必须包含所有 ci_data.workflows"""
+        failures: List[Dict[str, Any]] = []
+
+        # 从 state 获取 ci_data
+        ci_data = state.get("ci_data") or {}
+        workflows = ci_data.get("workflows", {})
+        if not workflows:
+            return failures  # 没有 workflow 需要检查
+
+        # 从 Round 2 提取 architecture_json
+        round_2 = None
+        for round_item in rounds:
+            if round_item.get("round_id") == "round_2":
+                round_2 = round_item
+                break
+
+        if not round_2:
+            return failures  # Round 2 不存在，基础检查已经失败了
+
+        parsed = round_2.get("parsed_artifacts") or {}
+        arch = parsed.get("architecture_json")
+        if not isinstance(arch, dict):
+            return failures  # architecture_json 格式错误，基础检查已经失败了
+
+        # 收集 architecture_json 中的所有 workflow 名称
+        arch_workflows = set()
+        layers = arch.get("layers", [])
+        for layer in layers:
+            nodes = layer.get("nodes", [])
+            for node in nodes:
+                label = node.get("label", "")
+                # workflow 节点通常以 .yml 或 .yaml 结尾
+                if label.endswith(".yml") or label.endswith(".yaml"):
+                    arch_workflows.add(label)
+
+        # 检查覆盖率
+        expected_workflows = set(workflows.keys())
+        missing = expected_workflows - arch_workflows
+
+        if missing:
+            coverage = len(arch_workflows & expected_workflows) / len(expected_workflows) if expected_workflows else 1.0
+            failures.append({
+                "round": 2,
+                "stage": "architecture_json",
+                "reason": f"workflow 覆盖率 {coverage:.0%} ({len(expected_workflows) - len(missing)}/{len(expected_workflows)})，缺失: {', '.join(sorted(missing)[:5])}",
+            })
+
+        return failures
