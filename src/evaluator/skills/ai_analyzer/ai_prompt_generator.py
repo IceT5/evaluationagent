@@ -273,6 +273,8 @@ def _generate_round_2() -> str:
     """Round 2: JSON 域结构（纯格式转换）"""
     return """# AI 工程化分析 - Round 2: JSON 域结构
 
+⚠️ 重要：JSON 中的 items 必须与 Round 1 完全一致，不得遗漏任何 item。
+
 请将 Round 1 的功能域划分转换为 JSON 格式。
 
 这是格式转换，不是重新设计。禁止合并域、重命名域、重新分类、改变阶段归属。

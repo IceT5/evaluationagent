@@ -234,6 +234,7 @@ class EvaluatorState(TypedDict, total=False):
     ai_domain_mapping_data: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_organized_domain_details: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_retry_result: Annotated[Optional[Dict[str, Any]], keep_last]
+    ai_missing_items: Annotated[List[str], keep_last]  # 缺失的 items 列表（用于选择性重试）
     ai_analysis_summary: Annotated[Optional[Dict], keep_last]
     ai_report_md: Annotated[Optional[str], keep_last]
     ai_retry_count: Annotated[int, keep_last]

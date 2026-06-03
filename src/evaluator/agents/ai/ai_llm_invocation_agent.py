@@ -958,6 +958,15 @@ class AILLMMultiRoundAgent(AILLMInvocationAgent):
                 "ai_llm_responses": [],
             }
 
+        # 选择性重试模式：跳过 rounds，复用已有的 domain_mapping
+        retry_result = state.get("ai_retry_result") or {}
+        if retry_result.get("retry_mode") == "selective_batch":
+            print("  [AIInvoke] 选择性重试模式: 跳过 rounds，复用已有 domain_mapping")
+            return {
+                **state,
+                # 不修改 ai_rounds_data 和 ai_domain_mapping_data，复用已有值
+            }
+
         # Clear tool cache on first attempt
         if state.get("ai_retry_count", 0) == 0:
             self._tool_cache = {}
@@ -1030,6 +1039,30 @@ class AILLMBatchAgent(AILLMInvocationAgent):
         ai_data = state.get("ai_data", {})
         project_path = state.get("project_path", ".")
 
+        # 选择性重试模式：只重新执行缺失的 items
+        retry_result = state.get("ai_retry_result") or {}
+        if retry_result.get("retry_mode") == "selective_batch":
+            missing_items = state.get("ai_missing_items", [])
+            if missing_items:
+                print(f"  [AIInvoke] 选择性重试模式: 只重新执行 {len(missing_items)} 个缺失 items")
+                # 从 batch_inputs 中过滤出只包含缺失 items 的 batches
+                filtered_batch_inputs = []
+                for bi in batch_inputs:
+                    items_in_batch = bi.get("items", [])
+                    # 检查这个 batch 是否包含缺失的 item
+                    has_missing = any(
+                        (i.get("name") if isinstance(i, dict) else str(i)) in missing_items
+                        for i in items_in_batch
+                    )
+                    if has_missing:
+                        filtered_batch_inputs.append(bi)
+
+                if filtered_batch_inputs:
+                    batch_inputs = filtered_batch_inputs
+                    print(f"  [AIInvoke] 过滤后 batch 数量: {len(filtered_batch_inputs)}")
+                else:
+                    print("  [AIInvoke] 警告: 没有找到包含缺失 items 的 batch")
+
         batch_outputs = self._execute_batches(
             llm, batch_inputs, ai_data, project_path,
             quota_per_item, retry_hint,
@@ -1046,6 +1079,18 @@ class AILLMBatchAgent(AILLMInvocationAgent):
         # Combine with existing round responses
         existing_responses = state.get("ai_llm_responses", [])
         all_responses = existing_responses + batch_outputs.get("responses", [])
+
+        # 选择性重试模式：合并新的 cards 到已有的 cards
+        existing_cards = state.get("ai_item_summary_cards", [])
+        if retry_result.get("retry_mode") == "selective_batch" and existing_cards:
+            # 移除已有的缺失 items 的 cards，然后合并新的
+            existing_card_names = {c.get("name") for c in existing_cards}
+            new_card_names = {c.get("name") for c in item_summary_cards}
+            # 保留已有的非缺失 items 的 cards
+            merged_cards = [c for c in existing_cards if c.get("name") not in new_card_names]
+            merged_cards.extend(item_summary_cards)
+            item_summary_cards = merged_cards
+            print(f"  [AIInvoke] 合并后 summary cards 数量: {len(merged_cards)}")
 
         return {
             **state,

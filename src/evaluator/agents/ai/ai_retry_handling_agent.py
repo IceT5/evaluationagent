@@ -42,7 +42,9 @@ class AIRetryHandlingAgent(BaseAgent):
         requested = False
         trigger_source = ""
         retry_reason = ""
+        retry_mode = "full"  # 默认全量重试
         issues = []
+        missing_items = []
 
         # Check multi-round check result first (happens before batch)
         if multi_round_check.get("status") == "failed":
@@ -60,11 +62,18 @@ class AIRetryHandlingAgent(BaseAgent):
             trigger_source = "quality_check"
             cov = quality_result.get("coverage", {})
             sec = quality_result.get("sections", {})
+            missing_items = state.get("ai_missing_items", [])
+
             if not cov.get("passed", True):
                 issues.append(f"item 覆盖率 {cov.get('coverage', 0):.0%} < 100%")
             if not sec.get("passed", True):
                 issues.append(f"章节完整性不足 ({sec.get('incomplete_ratio', 0):.0%})")
             retry_reason = "; ".join(issues) or "quality_check_failed"
+
+            # 选择性重试：如果只缺失 ≤3 个 items，只重试缺失的 batch
+            if len(missing_items) > 0 and len(missing_items) <= 3:
+                retry_mode = "selective_batch"
+                print(f"  [AIRetry] 选择性重试模式: 只重试 {len(missing_items)} 个缺失 items")
 
         # Check batch input context
         elif batch_ctx.get("context_status") == "incomplete":
@@ -82,6 +91,7 @@ class AIRetryHandlingAgent(BaseAgent):
             "requested": requested,
             "trigger_source": trigger_source,
             "retry_reason": retry_reason,
+            "retry_mode": retry_mode,  # "full" 或 "selective_batch"
             "attempt_count": attempt_count,
             "max_attempts": max_retries,
             "exhausted": exhausted,

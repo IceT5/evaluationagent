@@ -88,6 +88,7 @@ class AIQualityCheckAgent(BaseAgent):
             **state,
             "ai_quality_check_result": quality_result,
             "ai_structural_features": structural,
+            "ai_missing_items": coverage.get("missing_items", []),
         }
 
     def _check_item_coverage(self, items: List[Dict], cards: List[Dict]) -> Dict:
