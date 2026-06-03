@@ -36,12 +36,14 @@ class AIMultiRoundCheckAgent(BaseAgent):
         failures = self._validate_rounds(rounds_data, domain_mapping, ai_data)
 
         if not failures:
-            print(f"  [AIMultiRoundCheck] 通过 (校验 {len(rounds_data.get('round_outputs', []))} 轮)")
+            # Get the number of rounds from the 'rounds' field
+            rounds_list = rounds_data.get("rounds", [])
+            print(f"  [AIMultiRoundCheck] 通过 (校验 {len(rounds_list)} 轮)")
             return {
                 **state,
                 "ai_multi_round_check_result": {
                     "status": "passed",
-                    "checked_rounds": len(rounds_data.get("round_outputs", [])),
+                    "checked_rounds": len(rounds_list),
                     "failed_rounds": [],
                 },
                 "ai_validation_result": {},
@@ -52,11 +54,13 @@ class AIMultiRoundCheckAgent(BaseAgent):
         retry_reason = "多轮对话校验失败: " + "; ".join(reasons)
         print(f"  [AIMultiRoundCheck] 失败: {retry_reason}")
 
+        # Get the number of rounds for the result
+        rounds_list = rounds_data.get("rounds", [])
         return {
             **state,
             "ai_multi_round_check_result": {
                 "status": "failed",
-                "checked_rounds": len(rounds_data.get("round_outputs", [])),
+                "checked_rounds": len(rounds_list),
                 "failed_rounds": failed_rounds,
                 "failures": failures,
             },
@@ -83,11 +87,13 @@ class AIMultiRoundCheckAgent(BaseAgent):
         ai_data: Dict[str, Any],
     ) -> List[Dict[str, Any]]:
         failures: List[Dict[str, Any]] = []
-        round_outputs = rounds_data.get("round_outputs", [])
+        # The field is 'rounds', not 'round_outputs'
+        # Each item is {"round_id": "round_0", "response": "..."}
+        rounds_list = rounds_data.get("rounds", [])
 
         # Round 0: overview
-        if len(round_outputs) > 0:
-            overview = (round_outputs[0] or "").strip()
+        if len(rounds_list) > 0:
+            overview = (rounds_list[0].get("response", "") or "").strip()
             if not overview:
                 failures.append({
                     "round": 0,
@@ -102,8 +108,8 @@ class AIMultiRoundCheckAgent(BaseAgent):
             })
 
         # Round 1: domain division
-        if len(round_outputs) > 1:
-            division = (round_outputs[1] or "").strip()
+        if len(rounds_list) > 1:
+            division = (rounds_list[1].get("response", "") or "").strip()
             if not division:
                 failures.append({
                     "round": 1,
