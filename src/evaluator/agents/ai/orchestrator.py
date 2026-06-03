@@ -1,11 +1,13 @@
 """AI Orchestrator - AI 分析子图编排器
 
-拓扑顺序：extract → plan → invoke → build_batch_input → merge → check → organize → summary → report → END
+拓扑顺序：extract → plan → invoke_multi_round → check_multi_round → build_batch_input → invoke_batch → merge → check → organize → summary → report → END
 
 关键设计：
+- invoke 拆分为 invoke_multi_round 和 invoke_batch，避免 rounds 质量问题浪费 batch token
+- check_multi_round 在 batch 执行前校验 rounds 质量和 domain_mapping 覆盖率
 - summary 在 report 之前（summary 产出评分，report 消费评分）
 - ai_item_count == 0 时快速 skip
-- 重试从 invoke 节点开始（带 ai_retry_hint）
+- 重试从 invoke_multi_round 节点开始（带 ai_retry_hint）
 """
 from typing import Any, Dict, Literal, Optional
 
@@ -29,7 +31,8 @@ from evaluator.agents.base_agent import BaseAgent, AgentMeta
 from evaluator.state import EvaluatorState
 from evaluator.agents.ai.ai_data_extraction_agent import AIDataExtractionAgent
 from evaluator.agents.ai.ai_analysis_planning_agent import AIAnalysisPlanningAgent
-from evaluator.agents.ai.ai_llm_invocation_agent import AILLMInvocationAgent
+from evaluator.agents.ai.ai_llm_invocation_agent import AILLMInvocationAgent, AILLMMultiRoundAgent, AILLMBatchAgent
+from evaluator.agents.ai.ai_multi_round_check_agent import AIMultiRoundCheckAgent
 from evaluator.agents.ai.ai_batch_input_build_agent import AIBatchInputBuildAgent
 from evaluator.agents.ai.ai_result_merging_agent import AIResultMergingAgent
 from evaluator.agents.ai.ai_quality_check_agent import AIQualityCheckAgent
@@ -63,7 +66,10 @@ class AIOrchestrator(BaseAgent):
         # Initialize sub-agents
         self.data_extraction = AIDataExtractionAgent()
         self.planning = AIAnalysisPlanningAgent()
-        self.invocation = AILLMInvocationAgent(llm=llm)
+        self.invocation = AILLMInvocationAgent(llm=llm)  # kept for backward compatibility
+        self.invoke_multi_round = AILLMMultiRoundAgent(llm=llm)
+        self.invoke_batch = AILLMBatchAgent(llm=llm)
+        self.multi_round_check = AIMultiRoundCheckAgent()
         self.batch_input_build = AIBatchInputBuildAgent()
         self.merging = AIResultMergingAgent()
         self.quality_check = AIQualityCheckAgent()
@@ -91,7 +97,10 @@ class AIOrchestrator(BaseAgent):
         return wrapper
 
     def _create_graph(self):
-        """创建 LangGraph 子图"""
+        """创建 LangGraph 子图
+
+        流程: extract → plan → invoke_multi_round → check_multi_round → build_batch_input → invoke_batch → merge → check → organize → summary → report
+        """
         if not HAS_LANGGRAPH:
             raise ImportError("LangGraph 未安装，无法创建 AI 子图")
 
@@ -100,8 +109,10 @@ class AIOrchestrator(BaseAgent):
         # Add nodes
         workflow.add_node("extract", self._wrap(self.data_extraction))
         workflow.add_node("plan", self._wrap(self.planning))
-        workflow.add_node("invoke", self._wrap(self.invocation))
+        workflow.add_node("invoke_multi_round", self._wrap(self.invoke_multi_round))
+        workflow.add_node("check_multi_round", self._wrap(self.multi_round_check))
         workflow.add_node("build_batch_input", self._wrap(self.batch_input_build))
+        workflow.add_node("invoke_batch", self._wrap(self.invoke_batch))
         workflow.add_node("merge", self._wrap(self.merging))
         workflow.add_node("check", self._wrap(self.quality_check))
         workflow.add_node("retry", self._wrap(self.retry_handling))
@@ -122,14 +133,20 @@ class AIOrchestrator(BaseAgent):
         workflow.add_conditional_edges(
             "plan",
             self._route_after_plan,
-            {"continue": "invoke", "skip": END},
+            {"continue": "invoke_multi_round", "skip": END},
         )
-        workflow.add_edge("invoke", "build_batch_input")
+        workflow.add_edge("invoke_multi_round", "check_multi_round")
+        workflow.add_conditional_edges(
+            "check_multi_round",
+            self._route_after_multi_round_check,
+            {"continue": "build_batch_input", "retry": "retry"},
+        )
         workflow.add_conditional_edges(
             "build_batch_input",
             self._route_after_batch_input,
-            {"continue": "merge", "retry": "retry"},
+            {"continue": "invoke_batch", "retry": "retry"},
         )
+        workflow.add_edge("invoke_batch", "merge")
         workflow.add_edge("merge", "check")
         workflow.add_conditional_edges(
             "check",
@@ -139,7 +156,7 @@ class AIOrchestrator(BaseAgent):
         workflow.add_conditional_edges(
             "retry",
             self._route_after_retry,
-            {"invoke": "invoke", "fail": "fail_finalize"},
+            {"invoke_multi_round": "invoke_multi_round", "fail": "fail_finalize"},
         )
         workflow.add_edge("organize", "summary")
         workflow.add_edge("summary", "report")
@@ -163,8 +180,10 @@ class AIOrchestrator(BaseAgent):
             return state
 
         state = self.planning.safe_run(state)
-        state = self.invocation.safe_run(state)
+        state = self.invoke_multi_round.safe_run(state)
+        state = self.multi_round_check.safe_run(state)
         state = self.batch_input_build.safe_run(state)
+        state = self.invoke_batch.safe_run(state)
         state = self.merging.safe_run(state)
         state = self.quality_check.safe_run(state)
         state = self.stage_organization.safe_run(state)
@@ -187,6 +206,13 @@ class AIOrchestrator(BaseAgent):
         return "continue"
 
     @staticmethod
+    def _route_after_multi_round_check(state: Dict) -> Literal["continue", "retry"]:
+        check_result = state.get("ai_multi_round_check_result") or {}
+        if check_result.get("status") == "failed":
+            return "retry"
+        return "continue"
+
+    @staticmethod
     def _route_after_batch_input(state: Dict) -> Literal["continue", "retry"]:
         ctx = state.get("ai_batch_input_context") or {}
         if ctx.get("context_status") == "incomplete":
@@ -201,12 +227,12 @@ class AIOrchestrator(BaseAgent):
         return "continue"
 
     @staticmethod
-    def _route_after_retry(state: Dict) -> Literal["invoke", "fail"]:
+    def _route_after_retry(state: Dict) -> Literal["invoke_multi_round", "fail"]:
         retry_result = state.get("ai_retry_result") or {}
         if retry_result.get("exhausted"):
             return "fail"
         if retry_result.get("requested"):
-            return "invoke"
+            return "invoke_multi_round"
         return "fail"
 
     @_traceable(name="AI_fail_finalize", run_type="chain", tags=["agent", "ai_orchestrator"])

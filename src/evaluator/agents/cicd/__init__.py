@@ -2,7 +2,7 @@
 from evaluator.agents.cicd.orchestrator import CICDOrchestrator
 from evaluator.agents.cicd.data_extraction_agent import DataExtractionAgent
 from evaluator.agents.cicd.analysis_planning_agent import AnalysisPlanningAgent
-from evaluator.agents.cicd.llm_invocation_agent import LLMInvocationAgent
+from evaluator.agents.cicd.llm_invocation_agent import LLMInvocationAgent, LLMMultiRoundAgent, LLMBatchAgent
 from evaluator.agents.cicd.result_merging_agent import ResultMergingAgent
 from evaluator.agents.cicd.multi_round_check_agent import MultiRoundCheckAgent
 from evaluator.agents.cicd.quality_check_agent import QualityCheckAgent
@@ -16,6 +16,8 @@ __all__ = [
     "DataExtractionAgent",
     "AnalysisPlanningAgent",
     "LLMInvocationAgent",
+    "LLMMultiRoundAgent",
+    "LLMBatchAgent",
     "ResultMergingAgent",
     "MultiRoundCheckAgent",
     "QualityCheckAgent",

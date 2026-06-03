@@ -856,3 +856,136 @@ class AILLMInvocationAgent(BaseAgent):
 
         if attached:
             print(f"  [AIInvoke] 跨平台同名补充: {attached} 个 item 自动归入已映射的域")
+
+
+class AILLMMultiRoundAgent(AILLMInvocationAgent):
+    """AI 多轮对话 Agent（只执行 rounds）
+
+    从 AILLMInvocationAgent 拆分出来，专门执行 Round 0/1/2。
+    在 check_multi_round 之前运行，避免 rounds 质量问题导致 batch token 浪费。
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="AILLMMultiRoundAgent",
+            description="执行 AI 多轮对话（rounds only）",
+            inputs=["ai_strategy", "ai_main_rounds", "ai_main_system_prompt", "ai_data"],
+            outputs=["ai_rounds_data", "ai_domain_mapping_data", "ai_llm_responses"],
+        )
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """只执行多轮对话 + domain_mapping 提取"""
+        strategy = state.get("ai_strategy", "skip")
+        if strategy == "skip":
+            return {
+                **state,
+                "ai_rounds_data": {"responses": [], "round_outputs": []},
+                "ai_domain_mapping_data": None,
+                "ai_llm_responses": [],
+            }
+
+        llm = self.llm
+        if not llm:
+            return {
+                **state,
+                "errors": state.get("errors", []) + ["AIInvoke: LLM 客户端未初始化"],
+                "ai_rounds_data": {"responses": [], "round_outputs": []},
+                "ai_domain_mapping_data": None,
+                "ai_llm_responses": [],
+            }
+
+        # Clear tool cache on first attempt
+        if state.get("ai_retry_count", 0) == 0:
+            self._tool_cache = {}
+
+        retry_hint = state.get("ai_retry_hint")
+
+        # Execute 3 main rounds
+        main_rounds = state.get("ai_main_rounds", [])
+        system_prompt = state.get("ai_main_system_prompt", "")
+        rounds_data = self._execute_main_rounds(llm, main_rounds, system_prompt, retry_hint)
+
+        # Extract domain_mapping_data from Round 2
+        domain_mapping_data = self._extract_domain_json(rounds_data)
+
+        # Fix descriptions and attach cross-platform siblings
+        ai_data = state.get("ai_data", {})
+        if domain_mapping_data:
+            domain_mapping_data = self._fix_domain_mapping_descriptions(domain_mapping_data, ai_data)
+
+        return {
+            **state,
+            "ai_rounds_data": rounds_data,
+            "ai_domain_mapping_data": domain_mapping_data,
+            "ai_llm_responses": rounds_data.get("responses", []),
+        }
+
+
+class AILLMBatchAgent(AILLMInvocationAgent):
+    """AI batch 分析 Agent（只执行 batch）
+
+    从 AILLMInvocationAgent 拆分出来，专门执行 batch 分析。
+    在 build_batch_input 之后运行，确保 batch 输入契约已验证。
+    """
+
+    @classmethod
+    def describe(cls) -> AgentMeta:
+        return AgentMeta(
+            name="AILLMBatchAgent",
+            description="执行 AI batch 分析（batch only）",
+            inputs=["ai_strategy", "ai_batch_inputs", "ai_data", "ai_main_system_prompt"],
+            outputs=["ai_batch_outputs_data", "ai_llm_responses", "ai_item_summary_cards"],
+        )
+
+    def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
+        """只执行 batch 分析"""
+        strategy = state.get("ai_strategy", "skip")
+        if strategy == "skip":
+            return {
+                **state,
+                "ai_batch_outputs_data": {"responses": [], "batch_results": []},
+                "ai_item_summary_cards": [],
+            }
+
+        llm = self.llm
+        if not llm:
+            return {
+                **state,
+                "errors": state.get("errors", []) + ["AIInvoke: LLM 客户端未初始化"],
+                "ai_batch_outputs_data": {"responses": [], "batch_results": []},
+                "ai_item_summary_cards": [],
+            }
+
+        retry_hint = state.get("ai_retry_hint")
+        quota_per_item = state.get("ai_tool_quota_per_item", 20)
+        system_prompt = state.get("ai_main_system_prompt", "")
+
+        # Execute batch
+        batch_inputs = state.get("ai_batch_inputs", [])
+        ai_data = state.get("ai_data", {})
+        project_path = state.get("project_path", ".")
+
+        batch_outputs = self._execute_batches(
+            llm, batch_inputs, ai_data, project_path,
+            quota_per_item, retry_hint,
+            system_prompt=system_prompt,
+        )
+
+        # Extract summary cards from batch outputs
+        item_summary_cards = []
+        for batch_result in batch_outputs.get("batch_results", []):
+            cards = batch_result.get("summary_cards", [])
+            if cards:
+                item_summary_cards.extend(cards)
+
+        # Combine with existing round responses
+        existing_responses = state.get("ai_llm_responses", [])
+        all_responses = existing_responses + batch_outputs.get("responses", [])
+
+        return {
+            **state,
+            "ai_batch_outputs_data": batch_outputs,
+            "ai_llm_responses": all_responses,
+            "ai_item_summary_cards": item_summary_cards,
+        }

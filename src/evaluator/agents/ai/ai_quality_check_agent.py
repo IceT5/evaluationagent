@@ -98,7 +98,7 @@ class AIQualityCheckAgent(BaseAgent):
         return {
             "coverage": coverage,
             "missing_items": sorted(missing),
-            "passed": coverage >= 0.8,
+            "passed": coverage >= 1.0,
         }
 
     # spec_doc 不产出 boundary，只需 responsibility
