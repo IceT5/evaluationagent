@@ -2104,7 +2104,17 @@ class LLMBatchAgent(LLMInvocationAgent):
 
         # 合并 responses（round + batch）
         round_responses = state.get("_round_responses", [])
-        all_responses = round_responses + batch_responses
+        # 将 round responses 包装成和 batch responses 相同的格式
+        wrapped_round_responses = [
+            {
+                "success": True,
+                "response": resp,
+                "prompt_path": f"round_{i}",
+                "prompt_type": "main_round",
+            }
+            for i, resp in enumerate(round_responses)
+        ]
+        all_responses = wrapped_round_responses + batch_responses
 
         # 合并响应内容
         merged_response = self._merge_responses(all_responses, ci_data, state.get("ci_data_path") or "")
