@@ -1117,7 +1117,7 @@ class ReviewerAgent(BaseAgent):
         if unmapped and total_items > 0:
             unmapped_rate = len(unmapped) / total_items
             print(f"  域映射遗漏率: {unmapped_rate:.0%} ({len(unmapped)}/{total_items})")
-            if unmapped_rate > 0.3:
+            if unmapped_rate > 0:
                 issues.append({
                     "severity": "incomplete",
                     "type": "ai_domain_mapping_incomplete",
