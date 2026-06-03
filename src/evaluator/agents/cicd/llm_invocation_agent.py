@@ -1776,6 +1776,7 @@ class LLMMultiRoundAgent(LLMInvocationAgent):
         return AgentMeta(
             name="LLMMultiRoundAgent",
             description="执行 CI/CD 多轮对话（rounds only）",
+            category="analysis",
             inputs=["project_path", "ci_data", "main_rounds", "main_system_prompt", "strategy"],
             outputs=["cicd_rounds_data", "_parsed_main_data", "_round_responses", "key_configs"],
         )
@@ -1900,6 +1901,7 @@ class LLMBatchAgent(LLMInvocationAgent):
         return AgentMeta(
             name="LLMBatchAgent",
             description="执行 CI/CD batch 分析（batch only）",
+            category="analysis",
             inputs=["project_path", "ci_data", "batch_files", "batch_inputs", "_round_responses"],
             outputs=["cicd_batch_outputs_data", "workflow_details_data", "script_analysis_data",
                      "llm_responses", "merged_response"],

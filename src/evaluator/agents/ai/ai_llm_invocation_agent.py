@@ -870,6 +870,7 @@ class AILLMMultiRoundAgent(AILLMInvocationAgent):
         return AgentMeta(
             name="AILLMMultiRoundAgent",
             description="执行 AI 多轮对话（rounds only）",
+            category="analysis",
             inputs=["ai_strategy", "ai_main_rounds", "ai_main_system_prompt", "ai_data"],
             outputs=["ai_rounds_data", "ai_domain_mapping_data", "ai_llm_responses"],
         )
@@ -934,6 +935,7 @@ class AILLMBatchAgent(AILLMInvocationAgent):
         return AgentMeta(
             name="AILLMBatchAgent",
             description="执行 AI batch 分析（batch only）",
+            category="analysis",
             inputs=["ai_strategy", "ai_batch_inputs", "ai_data", "ai_main_system_prompt"],
             outputs=["ai_batch_outputs_data", "ai_llm_responses", "ai_item_summary_cards"],
         )
