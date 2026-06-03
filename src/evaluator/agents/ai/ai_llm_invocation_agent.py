@@ -7,6 +7,7 @@
 """
 import json
 import re
+import time
 from typing import Any, Dict, List, Optional
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
@@ -22,6 +23,24 @@ except ImportError:
         def check(self):
             pass
     interrupt_controller = _DummyInterrupt()
+
+
+def _get_llm_max_retries() -> int:
+    """获取 LLM 最大重试次数"""
+    try:
+        from evaluator.config import config
+        return config.llm_max_retries if config else 5
+    except ImportError:
+        return 5
+
+
+def _get_retry_delay() -> float:
+    """获取 LLM 重试基础延迟"""
+    try:
+        from evaluator.config import config
+        return config.llm_retry_base_delay if config else 1.0
+    except ImportError:
+        return 1.0
 
 
 class SimpleToolUseMonitor:
@@ -271,7 +290,7 @@ class AILLMInvocationAgent(BaseAgent):
             return {"batches": [], "responses": [], "diagnostics": []}
 
         def _run_batch(batch_input: Dict) -> Dict:
-            return self._run_single_batch(
+            return self._run_single_batch_with_retry(
                 llm, batch_input, ai_data, project_path, quota_per_item, retry_hint,
                 system_prompt=system_prompt,
             )
@@ -327,12 +346,64 @@ class AILLMInvocationAgent(BaseAgent):
             "diagnostics": [],
         }
 
-    def _run_single_batch(
+    def _interruptible_sleep(self, seconds: float):
+        """可中断的 sleep"""
+        if not HAS_INTERRUPT or not interrupt_controller:
+            time.sleep(seconds)
+            return
+
+        end_time = time.time() + seconds
+        while time.time() < end_time:
+            if interrupt_controller.is_interrupted():
+                raise InterruptException("用户中断")
+            remaining = end_time - time.time()
+            time.sleep(min(1.0, remaining))
+
+    def _run_single_batch_with_retry(
         self, llm: Any, batch_input: Dict, ai_data: Dict,
         project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
         system_prompt: str = "",
     ) -> Dict:
-        """执行单个 batch（含 Tool Use）"""
+        """执行单个 batch（含 Tool Use），带外层重试保护
+
+        与 CICD 的 _two_stage_batch_call_single 保持一致的重试策略
+        """
+        max_retries = _get_llm_max_retries()
+        retry_delay_base = _get_retry_delay()
+
+        for attempt in range(max_retries):
+            if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
+                raise InterruptException("用户中断")
+
+            try:
+                return self._run_single_batch_core(
+                    llm, batch_input, ai_data, project_path,
+                    quota_per_item, retry_hint, system_prompt
+                )
+            except InterruptException:
+                raise
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    delay = retry_delay_base * 10 * (attempt + 1)
+                    batch_idx = batch_input.get("batch_index", "?")
+                    print(f"  [AIInvoke] Batch {batch_idx} 失败，{delay}s 后重试 {attempt + 2}/{max_retries}...")
+                    self._interruptible_sleep(delay)
+                else:
+                    raise e
+
+        return {
+            "success": False,
+            "response": "",
+            "error": "max retries exceeded",
+            "tool_stats": {"total_calls": 0, "avg_calls_per_item": 0, "tool_breakdown": {}},
+        }
+
+    def _run_single_batch_core(
+        self, llm: Any, batch_input: Dict, ai_data: Dict,
+        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        system_prompt: str = "",
+    ) -> Dict:
+        """执行单个 batch 的核心逻辑（不含重试）"""
         prompt = batch_input.get("prompt", "")
         items_in_batch = batch_input.get("items", [])
         total_items = len(items_in_batch)
@@ -352,45 +423,36 @@ class AILLMInvocationAgent(BaseAgent):
                 hint_text += f"- {issue}\n"
             prompt = prompt + hint_text
 
-        try:
-            # 创建 AI 工具集
-            from evaluator.skills.ai_analyzer.ai_tools import AIToolkit
-            toolkit = AIToolkit(ai_data, project_path=project_path)
-            tools = toolkit.get_tools()
+        # 创建 AI 工具集
+        from evaluator.skills.ai_analyzer.ai_tools import AIToolkit
+        toolkit = AIToolkit(ai_data, project_path=project_path)
+        tools = toolkit.get_tools()
 
-            # 使用 CICD 验证过的 chat_with_tools_limited 方法
-            response, tool_call_history = llm.chat_with_tools_limited(
-                initial_prompt=prompt,
-                tools=tools,
-                system_prompt=system_prompt,
-                max_iterations=15,
-                timeout=300,
-            )
+        # 使用 CICD 验证过的 chat_with_tools_limited 方法
+        response, tool_call_history = llm.chat_with_tools_limited(
+            initial_prompt=prompt,
+            tools=tools,
+            system_prompt=system_prompt,
+            max_iterations=15,
+            timeout=300,
+        )
 
-            # 统计工具调用
-            stats = {
-                "total_calls": len(tool_call_history),
-                "avg_calls_per_item": len(tool_call_history) / max(len(batch_input.get("items", [])), 1),
-                "tool_breakdown": {},
-            }
-            for call in tool_call_history:
-                tool_name = call.get("tool", "unknown")
-                stats["tool_breakdown"][tool_name] = stats["tool_breakdown"].get(tool_name, 0) + 1
+        # 统计工具调用
+        stats = {
+            "total_calls": len(tool_call_history),
+            "avg_calls_per_item": len(tool_call_history) / max(len(batch_input.get("items", [])), 1),
+            "tool_breakdown": {},
+        }
+        for call in tool_call_history:
+            tool_name = call.get("tool", "unknown")
+            stats["tool_breakdown"][tool_name] = stats["tool_breakdown"].get(tool_name, 0) + 1
 
-            print(f"  [AIInvoke] Batch {batch_idx} 完成: {len(tool_call_history)} 次工具调用, 响应 {len(response)} chars")
-            return {
-                "success": True,
-                "response": response,
-                "tool_stats": stats,
-            }
-        except Exception as e:
-            print(f"  [AIInvoke] Batch {batch_idx} 失败: {e}")
-            return {
-                "success": False,
-                "response": "",
-                "error": str(e),
-                "tool_stats": {"total_calls": 0, "avg_calls_per_item": 0, "tool_breakdown": {}},
-            }
+        print(f"  [AIInvoke] Batch {batch_idx} 完成: {len(tool_call_history)} 次工具调用, 响应 {len(response)} chars")
+        return {
+            "success": True,
+            "response": response,
+            "tool_stats": stats,
+        }
 
     def _call_llm(self, llm: Any, messages: List[Dict]) -> str:
         """调用 LLM"""
