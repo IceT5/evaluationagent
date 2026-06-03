@@ -136,8 +136,11 @@ class AIStageOrganizationAgent(BaseAgent):
             if name not in covered and name != "其他"
         ]
 
-        # 5. Unmapped items (fallback)
-        all_card_names = {c["name"] for c in cards}
+        # 5. Unmapped items (fallback) - exclude spec_doc and rules (same as multi-round check)
+        all_card_names = {
+            c["name"] for c in cards
+            if c.get("type") != "spec_doc" and not c.get("type", "").endswith("_rule")
+        }
         unmapped = sorted(all_card_names - all_mapped_names)
 
         # 6. Pass through cross-domain data
