@@ -823,7 +823,7 @@ class ReporterAgent(BaseAgent):
         </main>
     </div>
     <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
-    <script>mermaid.initialize({{startOnLoad:false,theme:'dark'}});</script>
+    <script>mermaid.initialize({{startOnLoad:false,theme:'default'}});</script>
 </div><!-- /tab-ai -->'''
 
     # 已被 4 色卡取代、需从 Round 0 文本中过滤掉的标题关键词
@@ -1352,10 +1352,17 @@ class ReporterAgent(BaseAgent):
         <section id="ai-call-graph" class="section" data-title="调用关系图">
             <div class="section-header">
                 <h2>调用关系图</h2>
+                <div class="mermaid-zoom-controls">
+                    <button onclick="mermaidZoom(0.2)" title="放大">🔍+</button>
+                    <button onclick="mermaidZoom(-0.2)" title="缩小">🔍−</button>
+                    <button onclick="mermaidZoomReset()" title="重置">↺</button>
+                </div>
             </div>
-            <div class="section-content">
-                <div class="mermaid">
+            <div class="section-content mermaid-scroll-container">
+                <div class="mermaid-zoom-wrapper" id="mermaid-zoom-wrapper">
+                    <div class="mermaid">
 {mermaid_code}
+                    </div>
                 </div>
             </div>
         </section>'''
@@ -2247,6 +2254,44 @@ class ReporterAgent(BaseAgent):
         .ai-domain-chart-wrapper {
             height: 240px;
         }
+
+        /* Mermaid 缩放控制 */
+        .mermaid-zoom-controls {
+            display: flex;
+            gap: 4px;
+            margin-left: auto;
+        }
+        .mermaid-zoom-controls button {
+            width: 32px;
+            height: 32px;
+            border: 1px solid #d0dce8;
+            border-radius: 6px;
+            background: #f8fafc;
+            cursor: pointer;
+            font-size: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s;
+        }
+        .mermaid-zoom-controls button:hover {
+            background: #e8f0fe;
+            border-color: #3498db;
+        }
+        .mermaid-scroll-container {
+            overflow: auto;
+            max-height: 600px;
+            border: 1px solid #e8eef4;
+            border-radius: 8px;
+            background: #fafbfc;
+        }
+        .mermaid-zoom-wrapper {
+            transform-origin: top left;
+            transition: transform 0.2s ease;
+            padding: 20px;
+            min-width: fit-content;
+        }
+
         .ai-overall-score {
             position: absolute;
             top: 50%;
@@ -3131,11 +3176,90 @@ class ReporterAgent(BaseAgent):
         }});
         
         // 初始化统计图表
+        let aiChartsInitialized = false;
         document.addEventListener('DOMContentLoaded', () => {{
             initCharts();
             hljs.highlightAll();
         }});
-        
+
+        function initAiCharts() {{
+            if (aiChartsInitialized) return;
+            aiChartsInitialized = true;
+
+            // AI 评分雷达图（浅色主题）
+            const radarCtx = document.getElementById('chart-ai-scores');
+            if (radarCtx && aiScores && Object.keys(aiScores).length > 0) {{
+                const dimNames = {{
+                    "architecture_design": "架构设计",
+                    "modularity": "模块化",
+                    "documentation": "文档覆盖",
+                    "reusability": "复用性",
+                    "maintainability": "可维护性"
+                }};
+                const labels = Object.keys(aiScores).map(k => dimNames[k] || k);
+                const data = Object.values(aiScores).map(v => typeof v === 'object' ? (v.score || 0) : v);
+                new Chart(radarCtx, {{
+                    type: 'radar',
+                    data: {{
+                        labels: labels,
+                        datasets: [{{
+                            data: data,
+                            backgroundColor: 'rgba(52, 152, 219, 0.15)',
+                            borderColor: '#3498db',
+                            borderWidth: 2,
+                            pointBackgroundColor: '#3498db',
+                            pointRadius: 4,
+                        }}]
+                    }},
+                    options: {{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        scales: {{
+                            r: {{
+                                min: 0, max: 10,
+                                ticks: {{ stepSize: 2, color: '#7f8c8d', font: {{ size: 10 }}, backdropColor: 'transparent' }},
+                                grid: {{ color: '#d0dce8' }},
+                                angleLines: {{ color: '#d0dce8' }},
+                                pointLabels: {{ color: '#3a4a5c', font: {{ size: 11 }} }}
+                            }}
+                        }},
+                        plugins: {{ legend: {{ display: false }} }}
+                    }}
+                }});
+            }}
+
+            // AI 阶段柱状图
+            const domainCtx = document.getElementById('chart-ai-domains');
+            if (domainCtx && aiDomainLabels.length > 0) {{
+                const barColors = ['rgba(52,152,219,0.8)','rgba(46,204,113,0.8)','rgba(155,89,182,0.8)',
+                    'rgba(243,156,18,0.8)','rgba(231,76,60,0.8)','rgba(26,188,156,0.8)',
+                    'rgba(52,73,94,0.8)','rgba(241,196,15,0.8)'];
+                new Chart(domainCtx, {{
+                    type: 'bar',
+                    data: {{
+                        labels: aiDomainLabels,
+                        datasets: [{{
+                            data: aiDomainCounts,
+                            backgroundColor: aiDomainLabels.map((_, i) => barColors[i % barColors.length]),
+                            borderRadius: 5,
+                        }}]
+                    }},
+                    options: {{
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {{
+                            legend: {{ display: false }},
+                            tooltip: {{ callbacks: {{ label: ctx => ` ${{ctx.raw}} items` }} }}
+                        }},
+                        scales: {{
+                            x: {{ ticks: {{ color: '#5a6a7a', font: {{ size: 10 }} }}, grid: {{ display: false }} }},
+                            y: {{ ticks: {{ color: '#7f8c8d', stepSize: 2 }}, grid: {{ color: '#e8eef4' }}, beginAtZero: true }}
+                        }}
+                    }}
+                }});
+            }}
+        }}
+
         function initCharts() {{
             // 触发类型饼图
             const triggerCtx = document.getElementById('chart-triggers');
@@ -3189,79 +3313,19 @@ class ReporterAgent(BaseAgent):
                     }}
                 }});
             }}
+        }}
 
-            // AI 评分雷达图（浅色主题）
-            const radarCtx = document.getElementById('chart-ai-scores');
-            if (radarCtx && aiScores && Object.keys(aiScores).length > 0) {{
-                const dimNames = {{
-                    "architecture_design": "架构设计",
-                    "modularity": "模块化",
-                    "documentation": "文档覆盖",
-                    "reusability": "复用性",
-                    "maintainability": "可维护性"
-                }};
-                const labels = Object.keys(aiScores).map(k => dimNames[k] || k);
-                const data = Object.values(aiScores).map(v => typeof v === 'object' ? (v.score || 0) : v);
-                new Chart(radarCtx, {{
-                    type: 'radar',
-                    data: {{
-                        labels: labels,
-                        datasets: [{{
-                            data: data,
-                            backgroundColor: 'rgba(52, 152, 219, 0.15)',
-                            borderColor: '#3498db',
-                            borderWidth: 2,
-                            pointBackgroundColor: '#3498db',
-                            pointRadius: 4,
-                        }}]
-                    }},
-                    options: {{
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        scales: {{
-                            r: {{
-                                min: 0, max: 10,
-                                ticks: {{ stepSize: 2, color: '#7f8c8d', font: {{ size: 10 }}, backdropColor: 'transparent' }},
-                                grid: {{ color: '#d0dce8' }},
-                                angleLines: {{ color: '#d0dce8' }},
-                                pointLabels: {{ color: '#3a4a5c', font: {{ size: 11 }} }}
-                            }}
-                        }},
-                        plugins: {{ legend: {{ display: false }} }}
-                    }}
-                }});
-            }}
-
-            // AI 域柱状图
-            const domainCtx = document.getElementById('chart-ai-domains');
-            if (domainCtx && aiDomainLabels.length > 0) {{
-                const barColors = ['rgba(52,152,219,0.8)','rgba(46,204,113,0.8)','rgba(155,89,182,0.8)',
-                    'rgba(243,156,18,0.8)','rgba(231,76,60,0.8)','rgba(26,188,156,0.8)',
-                    'rgba(52,73,94,0.8)','rgba(241,196,15,0.8)'];
-                new Chart(domainCtx, {{
-                    type: 'bar',
-                    data: {{
-                        labels: aiDomainLabels,
-                        datasets: [{{
-                            data: aiDomainCounts,
-                            backgroundColor: aiDomainLabels.map((_, i) => barColors[i % barColors.length]),
-                            borderRadius: 5,
-                        }}]
-                    }},
-                    options: {{
-                        responsive: true,
-                        maintainAspectRatio: false,
-                        plugins: {{
-                            legend: {{ display: false }},
-                            tooltip: {{ callbacks: {{ label: ctx => ` ${{ctx.raw}} items` }} }}
-                        }},
-                        scales: {{
-                            x: {{ ticks: {{ color: '#5a6a7a', font: {{ size: 10 }} }}, grid: {{ display: false }} }},
-                            y: {{ ticks: {{ color: '#7f8c8d', stepSize: 2 }}, grid: {{ color: '#e8eef4' }}, beginAtZero: true }}
-                        }}
-                    }}
-                }});
-            }}
+        // Mermaid 缩放控制
+        let _mermaidScale = 1;
+        function mermaidZoom(delta) {{
+            _mermaidScale = Math.max(0.2, Math.min(3, _mermaidScale + delta));
+            const wrapper = document.getElementById('mermaid-zoom-wrapper');
+            if (wrapper) wrapper.style.transform = `scale(${{_mermaidScale}})`;
+        }}
+        function mermaidZoomReset() {{
+            _mermaidScale = 1;
+            const wrapper = document.getElementById('mermaid-zoom-wrapper');
+            if (wrapper) wrapper.style.transform = 'scale(1)';
         }}
 
         // 多页签切换
@@ -3275,7 +3339,10 @@ class ReporterAgent(BaseAgent):
 
             // 切换到 AI tab 时触发 Mermaid 渲染
             if (tabName === 'ai' && typeof mermaid !== 'undefined') {{
-                setTimeout(() => mermaid.run(), 100);
+                setTimeout(() => {{
+                    mermaid.run();
+                    initAiCharts();
+                }}, 100);
             }}
         }}
 
