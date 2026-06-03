@@ -144,6 +144,12 @@ class LLMClient:
         except Exception:
             pass
     
+    def _should_retry(self, error: Exception) -> bool:
+        """判断是否应该重试（429 限流、超时、网络错误）"""
+        error_str = str(error).lower()
+        retry_keywords = ["429", "rate limit", "too many requests", "timeout", "connection", "network"]
+        return any(keyword in error_str for keyword in retry_keywords)
+
     @traceable_llm("chat")
     def chat(
         self,
@@ -152,39 +158,47 @@ class LLMClient:
     ) -> str:
         """
         发送 prompt 并获取响应
-        
+
         Args:
             prompt: 用户输入
             system_prompt: 系统提示（可选）
-        
+
         Returns:
             LLM 的响应文本
         """
         messages = []
-        
+
         if system_prompt:
             messages.append(SystemMessage(content=system_prompt))
-        
+
         messages.append(HumanMessage(content=prompt))
-        
-        try:
-            response = self._client.invoke(messages)
-            content = response.content
-            if isinstance(content, str):
-                return content
-            elif isinstance(content, list):
-                return "".join(
-                    item.get("text", "") if isinstance(item, dict)
-                    else (item.text if hasattr(item, 'text') else str(item))
-                    for item in content
-                )
-            return str(content)
-        except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
-            raise self._InterruptException("LLM 请求已取消")
-        except self._InterruptException:
-            raise
-        except Exception as e:
-            raise RuntimeError(f"LLM 调用失败: {e}")
+
+        max_retries = 3
+        for attempt in range(max_retries + 1):
+            try:
+                response = self._client.invoke(messages)
+                content = response.content
+                if isinstance(content, str):
+                    return content
+                elif isinstance(content, list):
+                    return "".join(
+                        item.get("text", "") if isinstance(item, dict)
+                        else (item.text if hasattr(item, 'text') else str(item))
+                        for item in content
+                    )
+                return str(content)
+            except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
+                raise self._InterruptException("LLM 请求已取消")
+            except self._InterruptException:
+                raise
+            except Exception as e:
+                # Check if we should retry
+                if attempt < max_retries and self._should_retry(e):
+                    wait_time = 2 ** attempt  # Exponential backoff: 1s, 2s, 4s
+                    logger.warning(f"[{self.__class__.__name__}] LLM 调用失败，{wait_time}s 后重试 (attempt {attempt + 1}/{max_retries}): {e}")
+                    time.sleep(wait_time)
+                    continue
+                raise RuntimeError(f"LLM 调用失败: {e}")
     
     def chat_with_file(
         self,
