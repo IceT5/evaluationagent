@@ -226,6 +226,9 @@ class EvaluatorState(TypedDict, total=False):
     ai_rounds_data: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_batch_outputs_data: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_batch_input_context: Annotated[Optional[Dict[str, Any]], keep_last]
+    ai_multi_round_check_result: Annotated[Optional[Dict[str, Any]], keep_last]  # 多轮检查 agent 产出
+    ai_validation_result: Annotated[Optional[Dict[str, Any]], keep_last]  # 校验结果
+    ai_failure_data: Annotated[Optional[Dict[str, Any]], keep_last]  # 失败数据
     ai_assembled_data: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_item_summary_cards: Annotated[Optional[List[Dict[str, Any]]], keep_last]
     ai_domain_mapping_data: Annotated[Optional[Dict[str, Any]], keep_last]

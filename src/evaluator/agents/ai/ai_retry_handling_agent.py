@@ -34,6 +34,11 @@ class AIRetryHandlingAgent(BaseAgent):
         retry_count = state.get("ai_retry_count", 0)
         max_retries = 2  # Max 2 retries (3 attempts total)
 
+        # Debug: log what we're checking
+        print(f"  [AIRetry] Debug: multi_round_check status = {multi_round_check.get('status', 'N/A')}")
+        print(f"  [AIRetry] Debug: quality_result needs_retry = {quality_result.get('needs_retry', 'N/A')}")
+        print(f"  [AIRetry] Debug: batch_ctx status = {batch_ctx.get('context_status', 'N/A')}")
+
         requested = False
         trigger_source = ""
         retry_reason = ""
