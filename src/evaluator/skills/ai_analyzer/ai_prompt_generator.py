@@ -325,6 +325,7 @@ AI_DOMAIN_JSON -->
 4. cross_domain_items：Round 1 中标注 † 的跨域 item，primary 是主归属，secondary 是跨域关联
 5. cross_domain_links：域间调用关系
 6. 跨域 item 在 domains 的 items 中仍需出现（归属主域），同时在 cross_domain_items 中重复记录
+7. **item 完整性**：JSON 中所有 domains[*].items 和 ungrouped_phases[*].items 的 item 总数必须与 Round 1 列出的 item 总数完全一致，不得遗漏
 
 注意：只输出上述标记包裹的 JSON，不要输出任何其他内容。
 """
