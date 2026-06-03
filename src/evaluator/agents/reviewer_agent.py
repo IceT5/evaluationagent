@@ -1110,10 +1110,13 @@ class ReviewerAgent(BaseAgent):
                     "message": f"{len(empty_resp)}/{len(summary_cards)} 个 Item 缺少职责描述",
                 })
 
-        # 4. 域映射遗漏
+        # 4. 域映射遗漏（排除 spec_doc 类型）
         organized = state.get("ai_organized_domain_details") or {}
         unmapped = organized.get("unmapped_items", [])
-        total_items = len(item_names) if item_names else len(summary_cards)
+        # 排除 spec_doc 类型，与 Stage Organization Agent 保持一致
+        non_spec_item_names = {item.get("name", "") for item in ai_items
+                               if item.get("name") and item.get("type") != "spec_doc"}
+        total_items = len(non_spec_item_names) if non_spec_item_names else len(summary_cards)
         if unmapped and total_items > 0:
             unmapped_rate = len(unmapped) / total_items
             print(f"  域映射遗漏率: {unmapped_rate:.0%} ({len(unmapped)}/{total_items})")
