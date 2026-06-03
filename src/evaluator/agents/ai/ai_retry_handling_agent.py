@@ -30,6 +30,7 @@ class AIRetryHandlingAgent(BaseAgent):
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
         quality_result = state.get("ai_quality_check_result") or {}
         batch_ctx = state.get("ai_batch_input_context") or {}
+        multi_round_check = state.get("ai_multi_round_check_result") or {}
         retry_count = state.get("ai_retry_count", 0)
         max_retries = 2  # Max 2 retries (3 attempts total)
 
@@ -38,14 +39,24 @@ class AIRetryHandlingAgent(BaseAgent):
         retry_reason = ""
         issues = []
 
+        # Check multi-round check result first (happens before batch)
+        if multi_round_check.get("status") == "failed":
+            requested = True
+            trigger_source = "multi_round_check"
+            failed_rounds = multi_round_check.get("failed_rounds", [])
+            failures = multi_round_check.get("failures", [])
+            for failure in failures:
+                issues.append(f"Round {failure.get('round', '?')} ({failure.get('stage', '?')}): {failure.get('reason', '?')}")
+            retry_reason = "; ".join(issues) or "multi_round_check_failed"
+
         # Check quality
-        if quality_result.get("needs_retry"):
+        elif quality_result.get("needs_retry"):
             requested = True
             trigger_source = "quality_check"
             cov = quality_result.get("coverage", {})
             sec = quality_result.get("sections", {})
             if not cov.get("passed", True):
-                issues.append(f"item 覆盖率 {cov.get('coverage', 0):.0%} < 80%")
+                issues.append(f"item 覆盖率 {cov.get('coverage', 0):.0%} < 100%")
             if not sec.get("passed", True):
                 issues.append(f"章节完整性不足 ({sec.get('incomplete_ratio', 0):.0%})")
             retry_reason = "; ".join(issues) or "quality_check_failed"
@@ -89,17 +100,20 @@ class AIRetryHandlingAgent(BaseAgent):
         print(f"  [AIRetry] 状态: {status} (attempt {attempt_count}/{max_retries})")
 
         if requested:
-            ev = quality_result.get("evidence", {})
-            cov = quality_result.get("coverage", {})
-            sec = quality_result.get("sections", {})
-            if not ev.get("passed", True):
-                print(f"  [AIRetry] 原因: 证据无效率 {ev.get('invalid_ratio', 0):.0%} > 20%")
-            if not cov.get("passed", True):
-                print(f"  [AIRetry] 原因: 覆盖率 {cov.get('coverage', 0):.0%} < 80%")
-            if not sec.get("passed", True):
-                print(f"  [AIRetry] 原因: 不完整率 {sec.get('incomplete_ratio', 0):.0%} > 30%")
-            if trigger_source == "batch_input_incomplete":
-                print(f"  [AIRetry] 原因: batch 输入不完整")
+            if trigger_source == "multi_round_check":
+                print(f"  [AIRetry] 原因: {retry_reason}")
+            else:
+                ev = quality_result.get("evidence", {})
+                cov = quality_result.get("coverage", {})
+                sec = quality_result.get("sections", {})
+                if not ev.get("passed", True):
+                    print(f"  [AIRetry] 原因: 证据无效率 {ev.get('invalid_ratio', 0):.0%} > 20%")
+                if not cov.get("passed", True):
+                    print(f"  [AIRetry] 原因: 覆盖率 {cov.get('coverage', 0):.0%} < 100%")
+                if not sec.get("passed", True):
+                    print(f"  [AIRetry] 原因: 不完整率 {sec.get('incomplete_ratio', 0):.0%} > 30%")
+                if trigger_source == "batch_input_incomplete":
+                    print(f"  [AIRetry] 原因: batch 输入不完整")
 
         if requested and not exhausted:
             print(f"  [AIRetry] 下次配额: {ai_tool_quota}/item (保持不变)")
