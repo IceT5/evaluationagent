@@ -1079,15 +1079,23 @@ class ReviewerAgent(BaseAgent):
         # 1. 证据路径虚构检查
         fixed_report = self._fix_ai_evidence_paths(state, base_dir, issues)
 
-        # 2. Item 覆盖率
+        # 辅助函数：生成 item 唯一标识符（spec_doc 用 path，其他用 name）
+        def get_item_id(item):
+            if item.get("type") == "spec_doc":
+                return item.get("path", item.get("name", ""))
+            return item.get("name", "")
+
+        # 2. Item 覆盖率（排除 spec_doc 类型）
         ai_items = ai_data.get("items", [])
-        item_names = {item.get("name", "") for item in ai_items if item.get("name")}
-        if item_names and report_md:
-            covered = {name for name in item_names if name in report_md}
-            coverage = len(covered) / len(item_names)
-            print(f"  Item 覆盖率: {coverage:.0%} ({len(covered)}/{len(item_names)})")
+        # spec 用 path，其他用 name，且排除 spec_doc 类型
+        item_ids = {get_item_id(item) for item in ai_items
+                    if get_item_id(item) and item.get("type") != "spec_doc"}
+        if item_ids and report_md:
+            covered = {item_id for item_id in item_ids if item_id in report_md}
+            coverage = len(covered) / len(item_ids)
+            print(f"  Item 覆盖率: {coverage:.0%} ({len(covered)}/{len(item_ids)})")
             if coverage < 0.5:
-                missing = item_names - covered
+                missing = item_ids - covered
                 issues.append({
                     "severity": "incomplete",
                     "type": "ai_item_coverage_low",
@@ -1114,9 +1122,9 @@ class ReviewerAgent(BaseAgent):
         organized = state.get("ai_organized_domain_details") or {}
         unmapped = organized.get("unmapped_items", [])
         # 排除 spec_doc 类型，与 Stage Organization Agent 保持一致
-        non_spec_item_names = {item.get("name", "") for item in ai_items
-                               if item.get("name") and item.get("type") != "spec_doc"}
-        total_items = len(non_spec_item_names) if non_spec_item_names else len(summary_cards)
+        non_spec_item_ids = {get_item_id(item) for item in ai_items
+                             if get_item_id(item) and item.get("type") != "spec_doc"}
+        total_items = len(non_spec_item_ids) if non_spec_item_ids else len(summary_cards)
         if unmapped and total_items > 0:
             unmapped_rate = len(unmapped) / total_items
             print(f"  域映射遗漏率: {unmapped_rate:.0%} ({len(unmapped)}/{total_items})")
@@ -1128,9 +1136,11 @@ class ReviewerAgent(BaseAgent):
                 })
 
         # 5. 虚构检查：报告中出现了 ai_data 中不存在的 item
-        if item_names and summary_cards:
-            reported_names = {c.get("name", "") for c in summary_cards if c.get("name")}
-            fabricated = reported_names - item_names
+        # 使用全部 item IDs（包括 spec），避免 spec_doc 被误判为虚构
+        all_item_ids = {get_item_id(item) for item in ai_items if get_item_id(item)}
+        if all_item_ids and summary_cards:
+            reported_ids = {get_item_id(c) for c in summary_cards if get_item_id(c)}
+            fabricated = reported_ids - all_item_ids
             if fabricated:
                 print(f"  [CRITICAL] 虚构 item ({len(fabricated)} 个): {sorted(fabricated)[:5]}")
                 issues.append({
