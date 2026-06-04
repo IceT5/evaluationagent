@@ -1104,18 +1104,25 @@ class ReviewerAgent(BaseAgent):
         else:
             coverage = 1.0
 
-        # 3. 核心字段缺失率（responsibility 为空）
+        # 3. 核心字段缺失率（responsibility 为空，排除 spec_doc 类型）
         assembled = state.get("ai_assembled_data") or {}
         summary_cards = assembled.get("summary_cards", [])
-        if summary_cards:
-            empty_resp = [c for c in summary_cards if not c.get("responsibility")]
-            empty_rate = len(empty_resp) / len(summary_cards)
-            print(f"  核心字段缺失率: {empty_rate:.0%} ({len(empty_resp)}/{len(summary_cards)})")
+
+        # Debug: 检查 cards 的 type 分布
+        from collections import Counter
+        card_types = Counter(c.get("type", "unknown") for c in summary_cards)
+        print(f"  [Debug] Cards type distribution: {dict(card_types)}")
+
+        non_spec_cards = [c for c in summary_cards if c.get("type") != "spec_doc"]
+        if non_spec_cards:
+            empty_resp = [c for c in non_spec_cards if not c.get("responsibility")]
+            empty_rate = len(empty_resp) / len(non_spec_cards)
+            print(f"  核心字段缺失率: {empty_rate:.0%} ({len(empty_resp)}/{len(non_spec_cards)})")
             if empty_rate > 0.3:
                 issues.append({
                     "severity": "incomplete",
                     "type": "ai_analysis_incomplete",
-                    "message": f"{len(empty_resp)}/{len(summary_cards)} 个 Item 缺少职责描述",
+                    "message": f"{len(empty_resp)}/{len(non_spec_cards)} 个 Item 缺少职责描述",
                 })
 
         # 4. 域映射遗漏（排除 spec_doc 类型）
