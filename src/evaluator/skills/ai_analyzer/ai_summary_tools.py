@@ -188,10 +188,13 @@ class AISummaryToolkit:
         self.structural_features = structural_features
         self.ai_data = ai_data
 
-        # 提取 spec_doc 的详细分析
+        # 提取 spec_doc 的详细分析（按 path 建 key，避免不同目录的同名规范文档被合并）
         detailed = assembled_data.get("detailed_analyses", {})
-        spec_names = {i["name"] for i in ai_data.get("items", []) if i.get("type") == "spec_doc"}
-        self._spec_analyses = {name: detailed[name] for name in spec_names if name in detailed}
+        self._spec_analyses = {
+            (i.get("path") or i.get("name", "")): detailed[i.get("path") or i.get("name", "")]
+            for i in ai_data.get("items", [])
+            if i.get("type") == "spec_doc" and (i.get("path") or i.get("name", "")) in detailed
+        }
 
     def get_tools(self) -> List[BaseTool]:
         return [

@@ -910,7 +910,8 @@ class ReporterAgent(BaseAgent):
         for spec in spec_items:
             name = spec["name"]
             path = spec.get("path", "")
-            detail = detailed.get(name, "")
+            # spec 按 path 取（不同目录的同名规范文档各自独立分析），name 兜底
+            detail = detailed.get(path, "") or detailed.get(name, "")
             if not detail:
                 continue
             depth = path.count("/")

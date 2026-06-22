@@ -308,6 +308,9 @@ class AILLMInvocationAgent(BaseAgent):
                 "success": result.get("success", False),
                 "response": result.get("response", ""),
                 "tool_stats": result.get("tool_stats", {}),
+                # 保留 batch↔item 映射，供 AIMerge 精确定位（避免按 ## 标题反推导致同名 spec 互相覆盖）
+                "items": batch_inputs[i].get("items", []),
+                "is_spec_batch": batch_inputs[i].get("is_spec_batch", False),
             }
             batches.append(batch_data)
             all_responses.append({
