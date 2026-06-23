@@ -30,6 +30,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
+# ─── item 类型口径（单源）────────────────────────────────────
+# spec_doc 是开发总览/规范文档（AGENTS.md/CLAUDE.md），不参与调用关系图；
+# *_rule 是规则定义，非可调度执行单元。
+# domain 组织、coverage 检查、isolated 统计统一复用本口径，避免下游重复分支。
+_EXCLUDED_FROM_CALLGRAPH_TYPES = {"spec_doc"}
+_EXCLUDED_FROM_CALLGRAPH_SUFFIXES = ("_rule",)
+
+
+def is_excluded_from_callgraph(item: Dict) -> bool:
+    """判断 item 是否应从调用图相关分析中排除（spec_doc / *_rule）"""
+    item_type = item.get("type", "")
+    if item_type in _EXCLUDED_FROM_CALLGRAPH_TYPES:
+        return True
+    if item_type.endswith(_EXCLUDED_FROM_CALLGRAPH_SUFFIXES):
+        return True
+    return False
+
+
 # 整目录递归扫描的工具链目录：(相对路径, type前缀)
 TOOL_DIRS = [
     # 根目录（CLI 工具直接读取）
@@ -328,12 +346,12 @@ def build_global_context(
     all_pairs = relationships.get("all_pairs", [])
     context += f"- 调用关系总数: {len(all_pairs)}\n"
 
-    # Isolated items
+    # Isolated items（排除 spec_doc / *_rule——它们本就不参与调用关系图）
     connected = set()
     for pair in all_pairs:
         connected.add(pair["from"])
         connected.add(pair["to"])
-    all_names = {i["name"] for i in items}
+    all_names = {i["name"] for i in items if not is_excluded_from_callgraph(i)}
     isolated = all_names - connected
     if isolated:
         context += f"- 孤立 items: {', '.join(sorted(isolated))}\n"

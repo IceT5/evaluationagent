@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from evaluator.skills.ai_analyzer.ai_data_extractor import is_excluded_from_callgraph
 from evaluator.utils.prompt_utils import (
     estimate_token_size,
     split_items_by_tokens,
@@ -627,10 +628,10 @@ def _tool_use_guide() -> str:
 
 
 def _get_isolated_items(items: List[Dict], relationships: Dict) -> List[str]:
-    """获取孤立 items（无任何调用关系）"""
+    """获取孤立 items（无任何调用关系，排除 spec_doc / *_rule）"""
     connected = set()
     for pair in relationships.get("all_pairs", []):
         connected.add(pair["from"])
         connected.add(pair["to"])
-    all_names = {i["name"] for i in items}
+    all_names = {i["name"] for i in items if not is_excluded_from_callgraph(i)}
     return sorted(all_names - connected)

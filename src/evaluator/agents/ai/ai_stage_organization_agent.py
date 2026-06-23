@@ -2,21 +2,11 @@
 from typing import Any, Dict, List
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
+from evaluator.skills.ai_analyzer.ai_data_extractor import is_excluded_from_callgraph
 from evaluator.skills.ai_analyzer.ai_prompt_generator import PHASE_DEFINITIONS
 
-# 需要从域划分中排除的类型（spec + rule）
-_EXCLUDED_TYPES = {"spec_doc"}
-_EXCLUDED_SUFFIXES = ("_rule",)
-
-
-def _is_excluded_type(item_ref: Dict) -> bool:
-    """判断 item 是否应从域划分中排除"""
-    item_type = item_ref.get("type", "")
-    if item_type in _EXCLUDED_TYPES:
-        return True
-    if item_type.endswith(_EXCLUDED_SUFFIXES):
-        return True
-    return False
+# item 排除口径统一复用数据源层定义（spec_doc / *_rule 不参与调用图分析）
+_is_excluded_type = is_excluded_from_callgraph
 
 
 def _build_item_dict(item_ref: Dict, card: Dict) -> Dict:

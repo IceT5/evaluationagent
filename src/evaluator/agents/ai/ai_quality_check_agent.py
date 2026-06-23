@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
+from evaluator.skills.ai_analyzer.ai_data_extractor import is_excluded_from_callgraph
 
 
 class AIQualityCheckAgent(BaseAgent):
@@ -154,12 +155,12 @@ class AIQualityCheckAgent(BaseAgent):
 
     def _extract_structural_features(self, items: List[Dict], relationships: Dict) -> Dict:
         all_pairs = relationships.get("all_pairs", [])
-        # Isolated items
+        # Isolated items（排除 spec_doc / *_rule——它们本就不参与调用关系图）
         connected = set()
         for pair in all_pairs:
             connected.add(pair["from"])
             connected.add(pair["to"])
-        all_names = {i["name"] for i in items}
+        all_names = {i["name"] for i in items if not is_excluded_from_callgraph(i)}
         isolated = sorted(all_names - connected)
 
         # Cycles (simple DFS)
