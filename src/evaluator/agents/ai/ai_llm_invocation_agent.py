@@ -43,6 +43,15 @@ def _get_retry_delay() -> float:
         return 1.0
 
 
+def _get_tool_use_timeout() -> int:
+    """获取 Tool Use 单次调用超时（对齐 CICD 多轮读取 config.llm_call_timeout）"""
+    try:
+        from evaluator.config import config
+        return config.llm_call_timeout if config else 300
+    except ImportError:
+        return 300
+
+
 class SimpleToolUseMonitor:
     """Tool Use 监控器：配额限制 + 重复检测"""
 
@@ -437,7 +446,7 @@ class AILLMInvocationAgent(BaseAgent):
             tools=tools,
             system_prompt=system_prompt,
             max_iterations=15,
-            timeout=300,
+            timeout=_get_tool_use_timeout(),
         )
 
         # 统计工具调用
