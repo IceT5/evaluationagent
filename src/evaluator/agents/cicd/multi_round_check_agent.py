@@ -37,7 +37,9 @@ class MultiRoundCheckAgent(BaseAgent):
         rounds_data = state.get("cicd_rounds_data") or {}
         rounds = rounds_data.get("rounds", [])
 
-        failures = self._validate_rounds(rounds)
+        # 期望轮数：planning 产出的 main_rounds（缺失时 fallback 5，与 ci_diagram_generator 的 5 轮对齐）
+        expected_rounds = len(state.get("main_rounds") or []) or 5
+        failures = self._validate_rounds(rounds, expected_rounds)
 
         # 如果基础结构检查通过，再检查 workflow 覆盖率
         if not failures:
@@ -87,11 +89,26 @@ class MultiRoundCheckAgent(BaseAgent):
             },
         }
 
-    def _validate_rounds(self, rounds: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    # 与 AI 子图 _validate_rounds 对齐：按期望轮数逐轮 len>idx 检查，
+    # 空/不足轮次不再因 for 循环空跑而误判通过
+    STAGE_NAMES = ["overview", "stage_division", "architecture_json", "architecture_diagram", "call_tree"]
+
+    def _validate_rounds(self, rounds: List[Dict[str, Any]], expected: int) -> List[Dict[str, Any]]:
         failures: List[Dict[str, Any]] = []
 
-        for idx, round_item in enumerate(rounds):
-            stage = round_item.get("stage_type", f"round_{idx}")
+        for idx in range(expected):
+            stage = self.STAGE_NAMES[idx] if idx < len(self.STAGE_NAMES) else f"round_{idx}"
+
+            # 不足轮次：append「缺少 Round X」（对齐 AI 的 len(rounds_list) > idx ... else）
+            if len(rounds) <= idx:
+                failures.append({
+                    "round": idx,
+                    "stage": stage,
+                    "reason": f"缺少 Round {idx} 输出",
+                })
+                continue
+
+            round_item = rounds[idx]
             parsed = round_item.get("parsed_artifacts") or {}
             protocol_status = round_item.get("protocol_status")
 
@@ -163,7 +180,12 @@ class MultiRoundCheckAgent(BaseAgent):
                 break
 
         if not round_2:
-            return failures  # Round 2 不存在，基础检查已经失败了
+            failures.append({
+                "round": 2,
+                "stage": "architecture_json",
+                "reason": "缺少 Round 2 输出，无法校验 workflow 覆盖率",
+            })
+            return failures
 
         parsed = round_2.get("parsed_artifacts") or {}
         arch = parsed.get("architecture_json")
