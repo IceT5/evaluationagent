@@ -16,11 +16,13 @@ from typing import TypedDict, Optional, Any, List, Dict, Annotated
 
 # === Reducer函数 ===
 def merge_errors(left: List[str], right: List[str]) -> List[str]:
-    """错误列表reducer - 追加合并
-    
-    用于多节点返回错误时自动合并。
+    """错误列表reducer - 追加合并并去重（与 merge_steps 语义一致）
+
+    用于多节点返回错误时自动合并。去重避免节点返回含历史 list 时
+    被 reducer 二次追加导致的重复累积（如 fail_finalize 的「重试耗尽」重复多次）。
     """
-    return left + right
+    seen = set(left)
+    return left + [x for x in right if x not in seen and not seen.add(x)]
 
 
 def merge_steps(left: List[str], right: List[str]) -> List[str]:
