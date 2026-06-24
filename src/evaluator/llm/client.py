@@ -287,7 +287,15 @@ class LLMClient:
             except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
                 raise self._InterruptException("LLM 请求已取消")
             except Exception as e:
-                raise RuntimeError(f"多轮对话第 {i+1}/{len(rounds)} 轮失败: {e}")
+                # 对齐 AI _execute_main_rounds：单轮失败不中断，跳过继续，不污染后续上下文。
+                # 失败轮不加入对话历史（pop 掉本轮悬空的 HumanMessage），空占位保持
+                # responses 与 rounds 长度对齐，供下游 parse_multi_round_responses 按索引定位，
+                # 最终由 MultiRoundCheck 的 protocol_status/字段校验捕获并触发重试。
+                messages.pop()
+                responses.append("")
+                durations.append("failed")
+                print(f"  [chat_multi_round] 第 {i+1}/{len(rounds)} 轮失败，跳过继续: {e}")
+                continue
         
         return responses, durations
 
