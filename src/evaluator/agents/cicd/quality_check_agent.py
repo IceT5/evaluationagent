@@ -436,13 +436,22 @@ class QualityCheckAgent(BaseAgent):
                     node_id_to_label[nid] = label
                     label_to_node_id[label] = nid
 
-        # 2. 收集现有 connections（去重用）
+        # 2. 收集现有 connections，同时丢弃 LLM 生成的 trigger→workflow 边
+        #    （source 以 trigger- 开头）。触发层连线完全由 ci_data 权威重建（步骤 3），
+        #    避免 LLM 望文生义产生的错误触发边（如把 label 触发器连到实际由
+        #    pull_request_target 触发的 workflow）。workflow→workflow 等非触发边保留不动。
         existing_connections = set()
+        surviving_connections = []
         for conn in architecture_data.get("connections", []):
-            src = conn.get("source")
-            tgt = conn.get("target")
-            if src and tgt:
-                existing_connections.add((src, tgt))
+            src = conn.get("source", "")
+            tgt = conn.get("target", "")
+            if not (src and tgt):
+                continue
+            if src.startswith("trigger-"):
+                continue  # 丢弃 LLM 触发边，由步骤 3 用 ci_data 重建
+            existing_connections.add((src, tgt))
+            surviving_connections.append(conn)
+        architecture_data["connections"] = surviving_connections
 
         new_connections = []
 
