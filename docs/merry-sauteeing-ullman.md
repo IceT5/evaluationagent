@@ -1,5 +1,7 @@
 # AI 分析子图实现计划
 
+> 📌 历史实现计划文档。所述 AI 分析子图（`agents/ai/`、`ai_*` state 字段、AI 子图节点）已全部落地。最新架构以 [ARCHITECTURE.md](../ARCHITECTURE.md) §3.6 为准。
+
 ## Context
 
 基于对 F:/code 下多个项目（pytorch、TensorRT-LLM、cccl、glmtrace）的深入分析，发现当前设计文档中的"规范文档作为全局上下文注入"策略存在问题：规范文档与 skill/agent 分析关联性弱，真正有用的上下文是 agents/skills 清单、调用关系、项目元数据。
