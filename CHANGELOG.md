@@ -1,5 +1,45 @@
 # Changelog - 更新日志
 
+## 2026-06-29 — CICD + AI 双引擎架构里程碑
+
+> 本次更新跨度较大（约 3 个月、百余次提交），按功能主题归类记录关键里程碑。详细架构见 [ARCHITECTURE.md v3.0.0](./ARCHITECTURE.md)。
+
+### 🔧 架构统一：CICD/AI 双引擎 Wrapper Sub-Graph
+- 从单一 CI/CD 分析演化为 **CICD + AI 工程化分析双引擎**
+- CICD 与 AI 统一为对称的 `prep → core → finalize` 包装子图，`core` 嵌入各 orchestrator 编译子图，LangGraph Studio 可展开
+- 新增 `finalize` 汇聚节点，统一汇总双引擎执行状态
+
+### 🔀 并行安全机制
+- `route_after_loader` 按 `run_cicd`/`run_ai` 返回 `["cicd","ai"]` 并行触发两引擎
+- 通过选择性字段提取（`_select_cicd_output`/`_select_ai_output`）+ `EvaluatorState` 全字段 `keep_last` reducer 解决并行 `InvalidUpdateError`
+- 双引擎字段强制前缀隔离（`cicd_*` / `ai_*`）
+
+### 🤖 AI 工程化分析子图（新增 13 子 Agent）
+- 完整 AI 分析链路：AIDataExtraction → Planning → MultiRound(+Check) → BatchInputBuild → Batch → Merging → QualityCheck → Retry → StageOrganization → Summary → Report
+- 引入 Tool Use 架构（`EVAL_BATCH_TOOL_USE_*` 配置控制），配额随重试递减
+- 「阶段→域」两层结构组织，与 CICD 流水线镜像对称
+
+### ✅ Reviewer 双检查与独立重试
+- ReviewerAgent 升级为 CICD + AI 双重检查，按 policy `fix/retry/pass` 分流
+- `retry` 时依据 `cicd_review_result`/`ai_review_result` 各自 `*_reviewer_retry_count<3` 独立决定重试哪个引擎
+- `report_fix_apply` 两阶段契约（plan/apply）
+
+### 📊 报告升级
+- HTML 报告重构为多页签（概览 / CICD / AI / 调用关系）
+- Mermaid 架构图重构（修复嵌套子图、跨平台重复节点、trigger 连线以 `ci_data` 权威重建）
+- AI 报告渲染（三色卡片、雷达图/柱状图）
+
+### 🛡️ 鲁棒性提升
+- 覆盖率校验标准从 80% 提升至 100%
+- `merge_errors` reducer 去重，避免错误列表重复累积
+- LLM 超时配置化（`EVAL_LLM_TIMEOUT`），Tool Use 超时对齐 CICD 读取 config
+- 选择性重试 + 外层保护；多轮 `len>idx` 逐轮校验，空/部分轮次不再误判通过
+
+### 📚 文档体系重组
+- `AGENTS.md` 删除，开发规范并入 `CLAUDE.md`（Claude Code 自动加载），Agent 清单迁入 `ARCHITECTURE.md`
+- `ARCHITECTURE.md` 重构重写为 v3.0.0 双引擎架构
+- `README.md` 同步双引擎功能、配置、输出产物
+
 ## 2026-03-23
 
 ### 功能新增: 全局中断机制
