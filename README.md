@@ -1,17 +1,20 @@
 # Open-Source Evaluator
 
-基于 Multi-Agent 的开源项目 CI/CD 架构评估工具。
+基于 Multi-Agent 的开源项目 **CICD + AI 工程化分析双引擎**评估工具。
+
+分析开源项目的 CI/CD 配置（GitHub Actions 深度分析 + 10+ 平台配置提取）与 AI Agent / Skill / 工具配置（Cursor Rules、AGENTS.md/CLAUDE.md、Copilot Instructions 等），生成 Markdown + 交互式 HTML 报告。
 
 ## 功能特性
 
 - **CI/CD 架构分析**：
   - **深度分析**：GitHub Actions（架构图、最佳实践、安全检测、性能优化）
   - **配置提取**：GitLab CI、CircleCI、Azure Pipelines、Jenkins 等 10+ 平台
-- **智能报告生成**：生成 Markdown 和交互式 HTML 报告，包含架构图、阶段分析、脚本索引等
+- **AI 工程化分析**：扫描项目的 AI Agent / Skill / 工具配置，评估 AI 工程化成熟度，按「阶段→域」两层结构生成报告
+- **智能报告生成**：生成 Markdown 和交互式 HTML 报告（CICD + AI 双页签），包含架构图、阶段分析、脚本索引、AI 配置评估等
 - **项目对比**：使用 LLM 对多个项目的 CI/CD 架构进行智能对比分析
 - **持久化存储**：支持项目版本管理和历史记录
 - **交互式 CLI**：友好的命令行界面，输入 `/` 显示命令列表
-- **可扩展架构**：基于 LangGraph 的 Agent 编排框架，便于扩展
+- **可扩展架构**：基于 LangGraph 的 Agent 编排框架，CICD/AI 双引擎对称镜像设计，便于扩展
 
 ## 架构
 
@@ -33,22 +36,25 @@ CLI / Web UI / API
 ```
 src/evaluator/
 ├── core/              # Core Library（协调层）
-│   ├── analyze.py     # analyze_project() → LangGraph
-│   ├── compare.py     # compare_projects() → LangGraph
-│   ├── project.py     # list/get/delete → StorageManager
-│   └── types.py       # 数据类型定义
+│   ├── graphs/
+│   │   └── main_graph.py   # 主图 + CICD/AI Wrapper Sub-Graph
+│   ├── routes.py           # 路由函数
+│   ├── interrupt.py        # 中断控制
+│   └── background.py       # 后台任务
 ├── agents/            # Agents（功能实现）
-│   ├── cicd_agent.py       # CI/CD 分析
-│   ├── compare_agent.py    # 对比分析
-│   ├── reporter_agent.py   # 报告生成
+│   ├── cicd_agent.py       # CICD 分析主入口
+│   ├── ai_agent.py         # AI 工程化分析主入口
+│   ├── reviewer_agent.py / reporter_agent.py / compare_agent.py
+│   ├── cicd/               # CICD 子 Agent + CICDOrchestrator
+│   ├── ai/                 # AI 子 Agent + AIOrchestrator（与 cicd 对称）
+│   ├── handlers/           # 11 个命令处理 Agent
 │   └── ...
-├── graph.py           # LangGraph 工作流
+├── state.py / config.py / llm.py
 ├── cli/                # CLI 前端
 │   └── app.py
-├── llm/               # LLM 客户端
-│   └── client.py
 └── skills/            # 技能模块
-    └── ci_analyzer/   # CI 数据提取器
+    ├── ci_analyzer/   # CI/CD 数据提取
+    └── ai_analyzer/   # AI 配置提取
 
 src/storage/           # 存储层
 └── manager.py         # StorageManager
@@ -60,7 +66,7 @@ data/                  # 数据目录
 
 **详细架构说明**：见 [ARCHITECTURE.md](./ARCHITECTURE.md)
 
-**开发指南**：见 [AGENTS.md](./AGENTS.md)
+**开发指南**：见 [CLAUDE.md](./CLAUDE.md)（Claude Code 自动加载）
 
 ## 安装
 
@@ -145,6 +151,29 @@ cp .env.example .env
 | `EVAL_MAX_SECTION_LENGTH` | 报告最大章节长度 | 3000 |
 | `EVAL_MAX_WORKFLOWS_SINGLE` | 单次 prompt 最大工作流数 | 20 |
 | `EVAL_MAX_WORKFLOWS_BATCH` | 每批工作流数 | 10 |
+
+#### Prompt 策略配置
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `EVAL_MAX_SINGLE_PROMPT_RATIO` | 单次调用最大 prompt 占比（相对 `EVAL_LLM_MAX_TOKENS`） | 0.7 |
+| `EVAL_MAX_BATCH_PROMPT_RATIO` | 每批次最大 prompt 占比 | 0.5 |
+
+#### Batch Tool Use 配置
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `EVAL_BATCH_TOOL_USE_ENABLED` | 是否启用 batch 阶段的 Tool Use 辅助 | true |
+| `EVAL_BATCH_TOOL_USE_MAX_ITERATIONS` | Tool Use 最大迭代次数 | 15 |
+| `EVAL_BATCH_TOOL_USE_TIMEOUT` | Tool Use 超时（秒） | 300 |
+| `EVAL_BATCH_TOOL_USE_SCRIPT_ENABLED` | Script batch 专用 Tool Use 开关 | false |
+
+#### LLM 连接配置
+
+| 变量 | 说明 | 默认值 |
+|------|------|--------|
+| `EVAL_LLM_SSL_VERIFY` | SSL 证书验证（true/false 或自定义 CA 路径） | true |
+| `EVAL_LLM_USER_AGENT` | HTTP User-Agent | opencode/1.3.13 ... |
 
 #### UI 配置
 
@@ -350,13 +379,20 @@ data/projects/{name}/{version}/
 ├── metadata.json           # 项目元数据
 ├── ci_data.json            # CI 原始数据（工作流、脚本、外部系统等）
 ├── llm_response.md         # LLM 原始响应
-├── CI_ARCHITECTURE.md      # Markdown 分析报告
-├── report.html             # 交互式 HTML 报告
+├── CI_ARCHITECTURE.md      # CI/CD Markdown 分析报告
+├── ai/                     # AI 工程化分析产物
+│   ├── ai_data.json        # AI 配置原始数据（items 目录）
+│   ├── AI_ENGINEERING.md   # AI 工程化分析 Markdown 报告
+│   ├── domain_mapping.json # 阶段→域映射数据
+│   └── analysis_summary.json
+├── report.html             # 交互式 HTML 报告（CICD + AI 双页签）
 ├── architecture.json       # 架构图数据（用于可视化）
 ├── analysis_summary.json   # 分析摘要
 ├── insights.json           # 智能分析结果（异步生成）
-└── prompts/               # 发送给 LLM 的提示词
+└── prompts/                # 发送给 LLM 的提示词
 ```
+
+> CICD 与 AI 两个引擎可通过 state 的 `run_cicd` / `run_ai` 标志独立开关（默认都开启）。
 
 ### 对比结果
 
