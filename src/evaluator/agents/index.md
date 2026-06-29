@@ -1,266 +1,50 @@
 # Agents 索引
 
-本目录包含 eval-agent 系统的所有 Agent。
+本目录包含 eval-agent 的核心 Agent。**Agent 全量清单（含 CICD/AI 子 Agent、inputs/outputs）以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §4.2 为权威**，本索引仅列出有独立说明文档的核心 Agent。
 
-## Agent 列表
+## 核心 Agent 文档
 
-| Agent | 职责 | 输入 | 输出 |
-|-------|------|------|------|
-| [InputAgent](./InputAgent.md) | 解析用户输入 | 用户输入 (URL/路径) | 项目信息 |
-| [LoaderAgent](./LoaderAgent.md) | 加载/克隆项目 | 项目信息 | 项目路径 |
-| [CICDAgent](./CICDAgent.md) | CI/CD 分析 | 项目路径 | 分析报告 |
-| [ReviewerAgent](./ReviewerAgent.md) | 报告验证 | LLM 响应/报告 | 验证结果 |
-| [ReporterAgent](./ReporterAgent.md) | 生成 HTML | 分析报告 | HTML 报告 |
-| [CompareAgent](./CompareAgent.md) | 项目对比 | 两个项目 | 对比报告 |
-| [IntentParserAgent](./IntentParserAgent.md) | 意图解析 | 自然语言 | 结构化命令 |
+| Agent | 职责 | 文档 |
+|-------|------|------|
+| IntentParserAgent | 解析自然语言意图 | [IntentParserAgent.md](./IntentParserAgent.md) |
+| InputAgent | 解析项目路径/URL | [InputAgent.md](./InputAgent.md) |
+| LoaderAgent | 加载/克隆项目 | [LoaderAgent.md](./LoaderAgent.md) |
+| CICDAgent | CICD 架构分析（双引擎之一） | [CICDAgent.md](./CICDAgent.md) |
+| AIAgent | AI 工程化分析（双引擎之一） | [AIAgent.md](./AIAgent.md) |
+| ReviewerAgent | CICD + AI 双检查 | [ReviewerAgent.md](./ReviewerAgent.md) |
+| ReporterAgent | 渲染 CICD + AI 为 HTML | [ReporterAgent.md](./ReporterAgent.md) |
+| CompareAgent | 项目对比 | [CompareAgent.md](./CompareAgent.md) |
+| ReportFixApplyAgent | 幻觉修复（apply 阶段） | [ReportFixApplyAgent.md](./ReportFixApplyAgent.md) |
 
-## Agent 依赖图
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    IntentParserAgent                        │
-│  (已实现 - 自然语言解析 + CLI 集成)                          │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     InputAgent                              │
-│  解析 URL/路径，判断下载需求                                  │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    LoaderAgent                              │
-│  克隆仓库 / 初始化存储                                        │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     CICDAgent                               │
-│  CI/CD 分析 + LLM 调用                                       │
-│         │                                                  │
-│         ├──────────────────┐                               │
-│         ▼                  ▼                               │
-│  ReviewerAgent ──► ReporterAgent                           │
-│  验证报告质量        生成 HTML 报告                          │
-└─────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────┐
-│                    CompareAgent                             │
-│  项目对比（独立运行）                                         │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## 执行流程
-
-### 分析流程
+## 双引擎执行流程
 
 ```
-用户输入
+IntentParserAgent → OrchestratorAgent
     │
-    ├── 传统命令: /analyze path
-    └── 自然语言: "帮我分析这个项目"
-            │
-            ▼
-    IntentParserAgent (解析意图 - 已实现)
-            │
-            ▼
-    InputAgent (解析输入 - 已集成到 CLI)
-            │
-            ▼
-    LoaderAgent (加载项目 - 已集成到 CLI)
-            │
-            ▼
-    CICDAgent (CI/CD 分析)
-            │
-            ├── 提取 CI/CD 数据
-            ├── 分割 + 并发 LLM 调用
-            └── 生成 Markdown 报告
-            │
-            ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     InputAgent                              │
-│  解析 URL/路径，判断下载需求                                  │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    LoaderAgent                              │
-│  克隆仓库 / 初始化存储                                        │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     CICDAgent                               │
-│  CI/CD 分析 + LLM 调用                                       │
-│         │                                                  │
-│         ├──────────────────┐                               │
-│         ▼                  ▼                               │
-│  ReviewerAgent ──► ReporterAgent                           │
-│  验证报告质量        生成 HTML 报告                          │
-└─────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────┐
-│                    CompareAgent                             │
-│  项目对比（独立运行）                                         │
-└─────────────────────────────────────────────────────────────┘
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    IntentParserAgent                        │
-│  (规划中 - 自然语言解析)                                     │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     InputAgent                              │
-│  解析 URL/路径，判断下载需求                                  │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                    LoaderAgent                              │
-│  克隆仓库 / 初始化存储                                       │
-└─────────────────────────┬───────────────────────────────────┘
-                          │
-                          ▼
-┌─────────────────────────────────────────────────────────────┐
-│                     CICDAgent                               │
-│  CI/CD 分析 + LLM 调用                                      │
-│         │                                                  │
-│         ├──────────────────┐                               │
-│         ▼                  ▼                               │
-│  ReviewerAgent ──► ReporterAgent                           │
-│  验证报告质量        生成 HTML 报告                          │
-└─────────────────────────────────────────────────────────────┘
-
-┌─────────────────────────────────────────────────────────────┐
-│                    CompareAgent                             │
-│  项目对比（独立运行）                                         │
-└─────────────────────────────────────────────────────────────┘
+    ▼  analyze
+InputAgent → LoaderAgent → [CICDAgent ‖ AIAgent] → finalize
+    → ReviewerAgent ──(fix/retry/pass)──► ReportFixApplyAgent / CICDAgent / AIAgent / ReporterAgent
+    → ReporterAgent → END
 ```
 
-## 执行流程
-
-### 分析流程
-
-```
-用户输入
-    │
-    ├── 传统命令: /analyze path
-    └── 自然语言: "帮我分析这个项目"
-            │
-            ▼
-    IntentParserAgent (解析意图)
-            │
-            ▼
-    InputAgent (解析输入)
-            │
-            ▼
-    LoaderAgent (加载项目)
-            │
-            ▼
-    CICDAgent (CI/CD 分析)
-            │
-            ├── 提取 CI/CD 数据
-            ├── 分割 + 并发 LLM 调用
-            └── 生成 Markdown 报告
-            │
-            ▼
-    ReviewerAgent (验证报告)
-            │
-            ├── 验证工作流完整性
-            ├── 验证统计数据准确性
-            └── 验证概述准确性
-            │
-            ├── 通过 → ReporterAgent
-            └── 不通过 → CICDAgent (重试)
-            │
-            ▼
-    ReporterAgent (生成 HTML)
-            │
-            ▼
-    HTML 报告
-```
-
-### 对比流程
-
-```
-用户输入
-    │
-    ├── 传统命令: /compare project_a project_b
-    └── 自然语言: "对比这两个项目"
-            │
-            ▼
-    IntentParserAgent (解析意图)
-            │
-            ▼
-    CompareAgent (对比分析)
-            │
-            ├── 加载两个项目数据
-            ├── 计算维度得分
-            ├── LLM 分析架构差异
-            └── 生成对比报告
-            │
-            ▼
-    HTML 对比报告
-```
+- CICD / AI 子 Agent（各十余个）由 `CICDOrchestrator` / `AIOrchestrator` 编排，详见 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.5 / §3.6。
+- 11 个命令处理 Agent（Handler）在 `handlers/` 下。
+- CICD / AI 两个引擎可通过 state 的 `run_cicd` / `run_ai` 标志独立开关。
 
 ## Agent 接口规范
 
-### 标准 Agent 接口
-
-所有 Agent 应遵循以下接口规范：
+所有 Agent 继承 `BaseAgent`，通过 `safe_run()` 调用（自动 trace / 校验 / 错误兜底）。开发规范见 [CLAUDE.md](../../../CLAUDE.md)。
 
 ```python
-class BaseAgent:
-    def __init__(self, llm: Optional[LLMClient] = None):
-        """初始化 Agent"""
-        self.llm = llm
-    
-    def run(self, state: dict) -> dict:
-        """
-        执行 Agent
-        
-        Args:
-            state: 输入状态字典
-            
-        Returns:
-            更新后的状态字典
-        """
-        raise NotImplementedError
-```
-
-### 状态字段规范
-
-| 字段 | 类型 | 描述 |
-|------|------|------|
-| `current_step` | `str` | 当前步骤标识 |
-| `errors` | `list[str]` | 错误列表 |
-| `warnings` | `list[str]` | 警告列表 |
-
-## LangSmith 可观测性
-
-所有 Agent 在 LangSmith 中可被追踪，包括：
-
-- Agent 入口和出口
-- LLM 调用
-- 工具调用
-- 执行时间和 Token 消耗
-
-### 追踪示例
-
-```python
-from langsmith import traceable
-
-@traceable(name="CICDAgent", run_type="agent")
-def run(self, state):
-    # LangSmith 自动追踪
-    ...
+class MyAgent(BaseAgent):
+    @classmethod
+    def describe(cls) -> AgentMeta: ...
+    def run(self, state: dict) -> dict: ...   # 不要直接调用，用 safe_run()
 ```
 
 ## 添加新 Agent
 
-1. 在 `agents/` 目录创建新的 Agent 文件
-2. 创建对应的 `AgentName.md` 文档
-3. 在 `agents/__init__.py` 中导出
-4. 更新本索引文档
+1. 在 `agents/` 创建文件，继承 `BaseAgent`，实现 `describe()` / `run()`
+2. `agents/__init__.py` 导出
+3. `core/graphs/main_graph.py` 添加节点与路由
+4. 更新 `ARCHITECTURE.md` Agent 清单与本索引

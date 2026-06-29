@@ -1,8 +1,10 @@
 # ReviewerAgent
 
+> ⚠️ 本文档为早期设计参考。Reviewer 已升级为 CICD + AI 双检查，按 policy（`fix`/`retry`/`pass`）分流并支持双引擎独立重试。最新逻辑以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.4 与代码为准。
+
 ## 概述
 
-报告验证 Agent，负责检视 CI/CD 报告的准确性和完整性，确保分析结果可靠。
+报告验证 Agent，对 CICD + AI 两份报告分别校验（产出 `cicd_review_result` / `ai_review_result`），按 policy 决定修复 / 重试 / 通过，确保分析结果可靠。下方方法签名级细节为早期单引擎设计，仅供参考。
 
 ## 职责
 

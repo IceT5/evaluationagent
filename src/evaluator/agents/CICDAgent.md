@@ -1,8 +1,10 @@
 # CICDAgent
 
+> ⚠️ 本文档为早期设计参考。最新双引擎架构、完整字段与子 Agent 编排以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.5 为准。
+
 ## 概述
 
-CI/CD 架构分析 Agent，负责分析项目的 GitHub Actions 工作流架构，生成详细的 Markdown 分析报告。
+CI/CD 架构分析 Agent，与 `AIAgent` 并列构成双引擎。负责分析项目的 GitHub Actions 工作流架构，生成详细的 Markdown 分析报告。内部由 `CICDOrchestrator` 编排十余个子 Agent（多轮 + batch + 结构化组装 + 质量校验）。
 
 ## 职责
 

@@ -1,8 +1,10 @@
 # ReporterAgent
 
+> ⚠️ 本文档为早期设计参考。Reporter 现同时渲染 CICD + AI 双引擎报告（HTML 多页签），最新结构以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) 与代码为准。
+
 ## 概述
 
-报告生成 Agent，负责将 Markdown 报告转换为交互式 HTML 报告。
+报告生成 Agent，负责将 CICD + AI 两份分析报告渲染为交互式 HTML 报告（多页签：概览 / CICD / AI / 调用关系）。
 
 ## 职责
 
