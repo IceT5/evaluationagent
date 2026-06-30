@@ -12,8 +12,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# 项目根目录（脚本位于 scripts/，父目录即项目根）
+$ProjectRoot = Split-Path $PSScriptRoot -Parent
+
 # -- 1. Activate venv --
-$VenvActivate = Join-Path $PSScriptRoot ".venv\Scripts\Activate.ps1"
+$VenvActivate = Join-Path $ProjectRoot ".venv\Scripts\Activate.ps1"
 if (Test-Path $VenvActivate) {
     . $VenvActivate
     Write-Host "[OK] venv activated" -ForegroundColor Green
@@ -22,7 +25,7 @@ if (Test-Path $VenvActivate) {
 }
 
 # -- 2. Read LangSmith config from .env --
-$EnvFile = Join-Path $PSScriptRoot ".env"
+$EnvFile = Join-Path $ProjectRoot ".env"
 if (-not (Test-Path $EnvFile)) {
     Write-Host "[ERROR] .env file not found: $EnvFile" -ForegroundColor Red
     exit 1
@@ -109,7 +112,7 @@ if ($Check) {
 }
 
 # -- 5. Clean old checkpoint data (optional) --
-$checkpointDir = Join-Path $PSScriptRoot ".langgraph_api"
+$checkpointDir = Join-Path $ProjectRoot ".langgraph_api"
 if (Test-Path $checkpointDir) {
     Write-Host "[INFO] Found .langgraph_api/ (previous checkpoint)" -ForegroundColor Cyan
     $answer = Read-Host "  Delete it? (y/n, default n)"
@@ -120,6 +123,8 @@ if (Test-Path $checkpointDir) {
 }
 
 # -- 6. Start langgraph dev --
+# langgraph.json 在项目根，需切到项目根执行
+Set-Location $ProjectRoot
 Write-Host ""
 Write-Host "Starting langgraph dev..." -ForegroundColor Cyan
 Write-Host ("=" * 50)
