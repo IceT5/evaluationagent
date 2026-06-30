@@ -79,3 +79,7 @@ nul
 # 临时/调试产物（langgraph dev 日志、临时数据）
 .tmp-*.log
 temp_*.json
+
+# Claude Code 本地配置（含个人化权限，不进版本库）
+.claude/settings.local.json
+.claude/worktrees/
