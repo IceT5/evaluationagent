@@ -1,7 +1,7 @@
 [project]
 name = "open-source-evaluator"
 version = "0.1.0"
-description = "Multi-agent system for evaluating open source projects"
+description = "Multi-agent system for evaluating open source projects' CI/CD and AI engineering practices (dual-engine analysis)"
 requires-python = ">=3.10"
 dependencies = [
     "langgraph>=0.2.0",
