@@ -1,5 +1,7 @@
 # CompareAgent
 
+> 📖 功能 Agent，最新接口与字段以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §4.2 为准。
+
 ## 概述
 
 项目对比 Agent，负责对比两个项目的 CI/CD 架构，生成详细的对比分析报告。

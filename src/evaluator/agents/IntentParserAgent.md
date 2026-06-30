@@ -1,5 +1,7 @@
 # IntentParserAgent
 
+> 📖 入口 Agent，最新接口与字段以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §4.2 为准。
+
 ## 概述
 
 意图解析 Agent，负责将用户的自然语言输入转换为结构化的命令和参数。

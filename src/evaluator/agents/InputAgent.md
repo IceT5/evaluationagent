@@ -1,5 +1,7 @@
 # InputAgent
 
+> 📖 入口 Agent，最新接口与字段以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §4.2 为准。
+
 ## 概述
 
 输入处理 Agent，负责解析用户输入并判断输入类型（URL 或本地路径）。

@@ -1,5 +1,7 @@
 # LoaderAgent
 
+> 📖 入口 Agent，最新接口与字段以 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §4.2 为准。
+
 ## 概述
 
 项目加载 Agent，负责克隆远程仓库或初始化本地项目存储。
