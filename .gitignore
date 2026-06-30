@@ -75,3 +75,7 @@ env/
 ehthumbs.db
 Thumbs.db
 nul
+
+# 临时/调试产物（langgraph dev 日志、临时数据）
+.tmp-*.log
+temp_*.json
