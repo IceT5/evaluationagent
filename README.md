@@ -104,9 +104,10 @@ cp .env.example .env
 
 | 变量 | 说明 | 默认值 |
 |------|------|--------|
-| `OPENAI_API_KEY` | LLM API Key（必需） | - |
+| `LLM_PROVIDER` | LLM 提供商协议（**必填**） | openai |
+| `OPENAI_API_KEY` | LLM API Key（**必填**） | - |
 | `OPENAI_BASE_URL` | API 地址（支持 OpenAI 兼容 API） | https://api.openai.com/v1 |
-| `DEFAULT_MODEL` | 默认模型 | gpt-4o-mini |
+| `DEFAULT_MODEL` | 默认模型（**必填**，缺失即报错） | - |
 
 #### 数据存储配置
 
@@ -377,19 +378,20 @@ python -m evaluator.cli.app
 ```
 data/projects/{name}/{version}/
 ├── metadata.json           # 项目元数据
-├── ci_data.json            # CI 原始数据（工作流、脚本、外部系统等）
-├── llm_response.md         # LLM 原始响应
-├── CI_ARCHITECTURE.md      # CI/CD Markdown 分析报告
-├── ai/                     # AI 工程化分析产物
-│   ├── ai_data.json        # AI 配置原始数据（items 目录）
-│   ├── AI_ENGINEERING.md   # AI 工程化分析 Markdown 报告
-│   ├── domain_mapping.json # 阶段→域映射数据
-│   └── analysis_summary.json
 ├── report.html             # 交互式 HTML 报告（CICD + AI 双页签）
-├── architecture.json       # 架构图数据（用于可视化）
-├── analysis_summary.json   # 分析摘要
 ├── insights.json           # 智能分析结果（异步生成）
-└── prompts/                # 发送给 LLM 的提示词
+├── prompts/                # 发送给 LLM 的提示词
+├── cicd/                   # CI/CD 分析产物
+│   ├── ci_data.json        # CI/CD 原始数据（工作流、脚本、外部系统等）
+│   ├── CI_ARCHITECTURE.md  # CI/CD Markdown 分析报告
+│   ├── architecture.json   # 架构图数据（用于可视化）
+│   ├── analysis_summary.json # CICD 分析摘要
+│   └── llm_response.md     # LLM 原始响应
+└── ai/                     # AI 工程化分析产物
+    ├── ai_data.json        # AI 配置原始数据（items 目录）
+    ├── AI_ENGINEERING.md   # AI 工程化分析 Markdown 报告
+    ├── domain_mapping.json # 阶段→域映射数据
+    └── analysis_summary.json # AI 分析摘要
 ```
 
 > CICD 与 AI 两个引擎可通过 state 的 `run_cicd` / `run_ai` 标志独立开关（默认都开启）。

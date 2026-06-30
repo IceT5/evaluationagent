@@ -41,7 +41,7 @@ langgraph --version
 
 **`.env`** 中的关键配置：
 ```env
-LANGSMITH_TRACING=true
+LANGCHAIN_TRACING_V2=true
 LANGSMITH_API_KEY=lsv2_pt_...
 LANGSMITH_ENDPOINT=https://eu.api.smith.langchain.com
 LANGSMITH_PROJECT=evaluation
