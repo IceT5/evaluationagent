@@ -108,6 +108,50 @@ results = parallel_execute(tasks, max_concurrent=4)
 
 ## 三、双引擎工作流
 
+**子图 Harness 流水线全景**（CICD / AI 共用骨架，差异已标注；各阶段细节见 3.1–3.6）：
+
+```mermaid
+flowchart TD
+    START([进入子图<br/>project_path + storage_dir]) --> S1
+
+    subgraph S1["① 提取 &amp; 上下文压缩"]
+        DE["DataExtraction<br/>结构化 ci_data / ai_data + 调用关系图"]
+        PLAN["AnalysisPlanning<br/>构建 global_context · 按文件类型压缩<br/>token 预算 → 多轮/batch 切分"]
+        DE --> PLAN
+    end
+
+    subgraph S2["② 多轮 · 全局骨架"]
+        MR["LLMMultiRound<br/>CICD 5轮 / AI 3轮 · 连续对话累积"]
+        MRC{{"MultiRoundCheck<br/>轮次内容 + 覆盖率<br/>⚡ batch 前 fast-fail 省token"}}
+        MR --> MRC
+    end
+
+    BIB["③ BatchInputBuild 契约网关<br/>显式交接 · 禁止隐式会话状态泄漏"]
+
+    subgraph S4["④ Batch 明细 + Tool Use 补证"]
+        BA["Batch 并发 parallel_execute×4<br/>CICD 按 workflow / AI 每 item 一批"]
+        TU["Tool Use 循环 ≤15迭代 + 超时<br/>CICD 两阶段 A/B · 10 tools(含 repo live-read)<br/>AI 单通道 · 5 tools · 配额去重"]
+        BA --> TU
+    end
+
+    subgraph S5["⑤ 组装真相源 + 多层校验"]
+        MG["ResultMerging → cicd/ai_assembled_data"]
+        QC{{"QualityCheck<br/>contract + final validation<br/>ci_data 权威重建 · 丢弃 LLM 幻觉边"}}
+        MG --> QC
+    end
+
+    RT["⑥ RetryHandling · 选择性重试<br/>CICD 5模式 / AI selective_batch(只补缺失item)<br/>配额递减 + hint 注入"]
+    OUT(["StageOrganization → Summary → Report"])
+
+    S1 --> S2
+    MRC -- 失败 --> RT
+    MRC -- 通过 --> BIB --> S4
+    TU --> MG
+    QC -- 失败 --> RT
+    QC -- 通过 --> OUT
+    RT -. "按 failure_scope 精准回灌" .-> S2
+```
+
 ### 3.1 主工作流
 
 ```
