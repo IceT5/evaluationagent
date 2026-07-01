@@ -1,8 +1,28 @@
-# Harness 改进候选（待讨论）
+# Harness 改进候选
 
-> 来源：2026-07-01 绘制子图 harness 架构图时对 LLM 编排机制的审计。
-> 这些是**候选优化项**，尚未定为方向，逐条讨论后排期。每条附代码证据。
+> 来源：2026-07-01 绘制子图 harness 架构图时对 LLM 编排机制的审计。每条附代码证据。
 > 对应架构图见 [ARCHITECTURE.md](./ARCHITECTURE.md) §3.5。
+
+## 讨论决策（2026-07-01 逐条过完）
+
+| # | 决策 | 方案 / 说明 |
+|---|------|----------|
+| #1 多轮历史压缩 | **暂不做** | 风险中高，多轮目前能跑 |
+| #2 token 估算 | **做** | 换 tiktoken(cl100k_base) |
+| #3 429 处理 | **做** | agent 层识别 429 / 读 Retry-After / 区分错误类型 |
+| #4 daemon 线程超时 | **缓** | 异步化大改、收益低 |
+| #5 CICD 选择性重试 | **需设计** | 走 feature-pipeline 细化 retry 路由 + state 重入 |
+| #6 AI 契约网关 | **不做** | 单补字段无消费，要做得整套对齐 |
+| #7 AI 报告契约 | **缓** | AI 报告结构稳定前不急 |
+| #8 AI tool 超时 | **做** | 统一为 batch_tool_use_timeout |
+| #9 AI 死代码 | **做** | 删 TOOL_DEFINITIONS + _call_llm_with_tools + _execute_tool |
+| #10 max_attempts | **做** | AI 改读 config.max_retries，统一为 3 |
+| #11 global_context 膨胀 | **缓** | 超大项目才暴露 |
+
+- **确认实施（5 项）**：#2 #3 #8 #9 #10 —— 均在 AI 侧，走 feature-pipeline 一起实施一起自验。
+- **待启动**：#5（需设计）。
+- **不做 / 缓**：#1 #4 #6 #7 #11。
+
 
 ## 一、上下文 / LLM 工程
 
