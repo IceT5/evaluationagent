@@ -18,7 +18,7 @@
 
 任何特性诉求（新 Agent / 新功能 / 改现有代码 / 修 bug / 重构）→ **必须先走 `feature-pipeline` skill**，不许直接动手写码。流程：分流 → 复用检查 → 方案 → 独立评审（`design-reviewer`）→ 实施（`implementer`）→ 自验外部终态（`verify-eval-agent`，四层含全量黑盒门）→ 对称检查 → 独立 review（`code-reviewer`）→ 文档同源 → 提交。纯文案/配置/typo 走轻量路径。
 
-**防蔓延护栏**：改动高风险模块（`state.py` / `main_graph.py` / `base_agent.py` / `cli/app.py` / `storage/` / `llm/` / `core/interrupt.py` / `skills/` 提取器）会被 PreToolUse hook 拦截——防止"改小问题连累高风险模块致整个项目瘫痪"。需改动时：走完范式评审 + 用户确认后，用 `python .claude/hooks/debug_override.py` 开临时 override（带 TTL，自动过期），改完 `... debug_override.py clear`。
+**防蔓延护栏**：改动高风险模块会被 PreToolUse hook 拦截——防止"改小问题连累高风险模块致整个项目瘫痪"。高风险清单（**以 `.claude/hooks/guard_high_risk.py` 的 `HIGH_RISK_FILES`/`HIGH_RISK_DIRS` 为权威**）：`state.py` / `core/graphs/main_graph.py` / `agents/base_agent.py` / `core/routes.py` / `utils/concurrency.py` / `config.py` / `cli/app.py` / `storage/manager.py` / `storage/models.py` / `llm/client.py` / `llm/tracing.py` / `core/interrupt.py` / `skills/ci_analyzer` / `skills/ai_analyzer`。需改动时：走完范式评审 + 用户确认后，用 `python .claude/hooks/debug_override.py` 开临时 override（带 TTL，自动过期），改完 `... debug_override.py clear`。
 
 开工前先扫 `docs/pitfalls.md`。
 
