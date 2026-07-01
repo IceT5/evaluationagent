@@ -7,17 +7,21 @@
 - 已落地"特性交付范式"（feature-pipeline + verify-eval-agent + design-reviewer/implementer/code-reviewer + 高风险 hook + pitfalls/handoff），范式产物在 `.claude/`
 - **harness 改进候选已逐条讨论完**（见 [docs/harness-improvement-candidates.md](./harness-improvement-candidates.md)），ARCHITECTURE §3.5 已补 harness 全景图
 - **轻量组 #8/#9/#10 已实施并提交**（`f4af4f1`）：AI tool 超时统一 `batch_tool_use_timeout`、删死代码（TOOL_DEFINITIONS + _call_llm_with_tools + _execute_tool）、AI `max_retries` 改读 config
+- **完整组 #2(tiktoken) #3(429) 已实施**（2026-07-01，走完整 feature-pipeline：design-reviewer 评审 + verify 四层 + code-reviewer review）：
+  - #2 `utils/prompt_utils.count_tokens`（tiktoken cl100k_base + fallback）；AI 去 `*4`（budget 432000 字符→108000 token）、CICD `fixed_overhead` 用 count_tokens；逐项 size 保留字符近似
+  - #3 `llm/client.py` 引入 `LLMRetryableError`/`LLMFatalError`/`classify_llm_error`，5 处 except 在包装前分类；4 处退避（cicd/ai/reviewer）改类型分类（指数 + retry_after 封顶 60s，429 无 retry_after floor 5s），收口 `_get_retry_delay`/`_get_llm_max_retries` 到 client.py
+  - 新增 `tests/test_l4_blackbox.py`（13 用例）+ `tests/fixtures/sample_project/`
 
 ## 下一步
-- **★ 完整组 #2(tiktoken) #3(429) 待实施**——走完整 `feature-pipeline`（这两项是 bugfix 改行为，需 design-reviewer 评审 + verify L4 黑盒 + code-reviewer review；轻量组不需要这些）：
-  - **#2 token 估算换 tiktoken**：`utils/prompt_utils.estimate_token_size` 由 `chars//4` 改 tiktoken(cl100k_base)；**调用点在 `skills/ci_analyzer/ci_diagram_generator` 与 `skills/ai_analyzer/ai_prompt_generator`**（双引擎都要改）。⚠️ 改 `skills/` 会被 guard hook 拦截，**需先开 override**（`python .claude/hooks/debug_override.py`，带 TTL）
-  - **#3 429/限流处理（agent 层）**：`cicd/llm_invocation_agent._two_stage_batch_call_single`、`ai/ai_llm_invocation_agent._run_single_batch_with_retry` 识别 429 / openai RateLimitError、读 `Retry-After` 指数退避，区分可重试(429/5xx/超时) vs 不可重试(4xx)
 - **#5 CICD 选择性重试**（标记"需设计"）：CICD retry 路由按 `retry_entry_stage` 跳节点，对齐 AI 的 `selective_batch`
-- 范式实测：用一个真实特性走一遍 feature-pipeline（建议候选：补 verify-eval-agent 的 L4 fixture `tests/fixtures/sample_project/` + LLM mock cassette——这也是 #2/#3 的 verify L4 前置）
+- **完整图 L4 cassette（范式实测候选）**：`tests/fixtures/sample_project/` + `test_l4_blackbox.py` 已就位（最小版，验证 #2/#3 在 client/agent 层端到端生效）；但**完整图全量黑盒**（SKILL.md 的 cassette replay，调 `create_main_graph().invoke` 验证报告结构契约）仍待录制——需为图中每个 agent 录制精确 LLM 响应序列（首次真 API 跑一次写 cassette，之后 replay）
+- code-reviewer 标注的已知项（本次未做，不阻塞）：① `reviewer_agent._extract_jobs_by_llm` 用 `time.sleep` 不可中断（reviewer 无 interrupt 基础设施）；② 子图 orchestrator（`ai_agent`/`cicd_agent`）遇 `LLMFatalError` 会整子图重跑一次才暴露（后续专项收口）
 
 ## 阻塞项 / 前置
-- **.venv 当前未装 dev 依赖**（ruff/pytest 都 `No module named`）——完整组实施前先 `pip install -e ".[dev]"`，否则 verify 的 L1(ruff)/L2(pytest)/L4 跑不了（轻量组因此只做了 import + L3 grep 验证）
-- 上一 session 发现：范式 sub-agent（design-reviewer/implementer/code-reviewer）与 verify-eval-agent skill **需在新 session 才进入工具注册表**（Skill 工具调 feature-pipeline 报 unknown、Agent `subagent_type=implementer` 找不到）。**若新 session 仍调不到，按 SKILL.md 手动走流程**（自己扮演各角色 + general-purpose agent 替代）
+- **dev 依赖已就位**（全局 Python313，非 .venv）：pytest 9.0.2 / ruff 0.15.20 / tiktoken 0.12.0 / openai 2.28.0 / langchain_openai 1.1.11 均装好。注：当前 `python` 指向全局 `C:\Users\86131\AppData\Local\Programs\Python\Python313`，ruff 二进制在其 `Scripts/`（`"$(python -c "import sysconfig;print(sysconfig.get_path('scripts'))")/ruff.exe"`）
+- **范式 sub-agent（design-reviewer/implementer/code-reviewer）仍不在 Agent 工具注册表**（`.claude/agents/*.md` 存在，但 Agent 工具 `subagent_type` 枚举无它们）→ 用 **general-purpose(opus) 替代扮演**，已验证可行（本次 design-reviewer/code-reviewer 都这么走）
+- **L1 ruff 全量本就不 clean**：baseline 38 errors（既有 F401/F541/F841/F821，在 `__main__` 块/未用 import）；项目无 `[tool.ruff.lint]` 配置、从未跑 `ruff format` → 本次改动 0 新增 lint 即视为 L1 通过
+- **L2 既有 1 个失败**：`test_cicd_agents.py::TestQualityCheckAgent::test_run_persists_repaired_trigger_layer_to_architecture_json`（FileNotFoundError architecture.json），baseline 就失败；`tests/test_full_analysis.py` collect 失败（import 已删的 `architecture_validation_agent`）→ pytest 需 `--ignore=tests/test_full_analysis.py`
 
 ## 环境关键事实
 - 入口：`eval-agent` → `src/evaluator/cli/app.py:run_cli` → `create_main_graph`（`src/evaluator/core/graphs/main_graph.py`）

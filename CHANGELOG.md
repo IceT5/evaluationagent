@@ -1,5 +1,34 @@
 # Changelog - 更新日志
 
+## 2026-07-01 — LLM 工程化健壮性（tiktoken 精确计数 + 429 限流处理）
+
+> harness 改进候选完整组 #2/#3（见 `docs/harness-improvement-candidates.md`），走完整 feature-pipeline（design-reviewer 评审 + verify 四层 + code-reviewer review）。
+
+### 🔢 #2 token 估算换 tiktoken（修正中文项目 batch 超窗口）
+- `utils/prompt_utils.py` 新增 `count_tokens(text)`：tiktoken `cl100k_base` + encoding 单例缓存 + ImportError/离线降级 `len//4`
+- 实测偏差：中文 `chars//4` 低估约 58%、YAML 低估 25%、英文高估 82% → tiktoken 对中文/混合内容显著更准
+- **AI 侧** `ai_prompt_generator`：`budget` 由 `BATCH_TOKEN_BUDGET*4=432000 字符`（对中文≈25 万 token，远超 13 万窗口）改为 `108000 token`；`fixed_overhead` 用 `count_tokens`（去 `*4` 抵消）
+- **CICD 侧** `ci_diagram_generator._split_workflows_by_tokens`：`fixed_overhead` 用 `count_tokens(global_context)` 对齐 token 单位
+- 模型：budget/overhead=token、逐项 size 保留字符近似（宁滥勿缺，不超窗口）；不动 `_estimate_prompt_tokens`/`decide_prompt_strategy`（比例计算单位误差抵消）
+
+### 🚦 #3 429/限流处理（agent 层结构化错误分类）
+- `llm/client.py` 新增 `LLMRetryableError`(status_code/retry_after/is_rate_limit) / `LLMFatalError` / `classify_llm_error(e)`
+  - 429→Retryable（读 `response.headers['retry-after']`）；5xx/超时/连接→Retryable；400/401/403/404/422→Fatal（不重试）
+  - 改造 `chat`/`_invoke_with_timeout`/`_invoke_with_timeout_tools`/`chat_with_tools_limited`/`chat_multi_round` 的异常处理，**在包装前分类**（原 catch-all `RuntimeError` 吞掉 openai 原始异常，agent 层拿不到 429/status_code）
+  - `chat_multi_round` 维持 swallow-and-continue（仅 Fatal 中断多轮）
+- 4 处退避（`cicd/_two_stage_batch_call_single`、`ai/_run_single_batch_with_retry`、`reviewer/_extract_jobs_by_llm`）改类型分类：Retryable 优先用 `retry_after`（封顶 60s），无 `retry_after` 时 429 floor 5s 防加剧限流、其他指数退避；Fatal 直接失败
+- 收口 `_get_retry_delay`/`_get_llm_max_retries`（ai/cicd/reviewer 三处重复）到 `llm/client.py` 的 `get_retry_base_delay`/`get_max_retries`
+
+### 🧪 L4 黑盒门基建（最小版）
+- 新增 `tests/test_l4_blackbox.py`（13 用例）：classify 全分支 + `client.chat` 429→`LLMRetryableError` 端到端转换 + count_tokens 中文精确/fallback/split 配 token budget
+- 新增 `tests/fixtures/sample_project/`（最小 workflow + CLAUDE.md，双引擎可扫描）——完整图 cassette replay 留作后续范式实测候选
+
+### ⚠️ 行为变化
+- AI batch budget 单位由字符改为 token → 中文项目不再超窗口，batch 数可能变化
+- 退避由线性 `base*10*(attempt+1)` 改指数 `base*2^attempt` + 尊重 `retry_after`
+- **reviewer `_extract_jobs_by_llm` 重试次数由 `config.max_retries`(3) 迁到 `config.llm_max_retries`(5)**
+- 4xx(400/401/403/404/422) 不再重试，直接失败（避免对鉴权/参数错误浪费 quota）
+
 ## 2026-06-29 — CICD + AI 双引擎架构里程碑
 
 > 本次更新跨度较大（约 3 个月、百余次提交），按功能主题归类记录关键里程碑。详细架构见 [ARCHITECTURE.md v3.0.0](./ARCHITECTURE.md)。

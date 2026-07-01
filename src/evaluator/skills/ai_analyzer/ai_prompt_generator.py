@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from evaluator.skills.ai_analyzer.ai_data_extractor import is_excluded_from_callgraph
 from evaluator.utils.prompt_utils import (
-    estimate_token_size,
+    count_tokens,
     split_items_by_tokens,
 )
 
@@ -34,7 +34,7 @@ AI_SYSTEM_PROMPT = """你是 AI 工程化分析专家，负责分析项目中的
 10. 问题点必须有对应证据支撑，不得凭空提出无依据的问题
 """
 
-BATCH_TOKEN_BUDGET = 108_000  # 单批次 item 预算 (tokens * 4 ≈ chars)
+BATCH_TOKEN_BUDGET = 108_000  # 单批次 item 预算 (tokens)
 
 # 软件工程阶段定义（Level 1 固定枚举）
 PHASE_DEFINITIONS = [
@@ -368,12 +368,12 @@ def _generate_batch_inputs(
                 size += 10000
         return size
 
-    fixed_overhead = estimate_token_size(global_context) * 4 + 5000  # template + tool use guide
+    fixed_overhead = count_tokens(global_context) + 5000  # template + tool use guide
 
     non_spec_batches = split_items_by_tokens(
         items=non_spec_items,
         get_size_fn=get_item_size,
-        budget=BATCH_TOKEN_BUDGET * 4,  # chars
+        budget=BATCH_TOKEN_BUDGET,  # tokens
         fixed_overhead=fixed_overhead,
         max_items=1,  # 每个 item 独立 batch，避免 LLM 偷懒跳过后续 items
     )

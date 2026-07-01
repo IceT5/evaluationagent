@@ -6,6 +6,12 @@ from pathlib import Path
 from typing import Optional, Dict, List, Set, Any, Tuple
 from evaluator.utils import parallel_execute
 from evaluator.llm import LLMClient
+from evaluator.llm.client import (
+    LLMRetryableError,
+    LLMFatalError,
+    get_max_retries,
+    get_retry_base_delay,
+)
 from .base_agent import BaseAgent, AgentMeta
 
 
@@ -46,13 +52,6 @@ def _get_llm_workers() -> int:
 
 def _get_llm_timeout() -> int:
     return config.llm_call_timeout if config and HAS_CONFIG else 60
-
-def _get_max_retries() -> int:
-    return config.max_retries if config and HAS_CONFIG else 3
-
-def _get_retry_delay() -> float:
-    return config.llm_retry_base_delay if config and HAS_CONFIG else 1.0
-
 
 class ReviewerAgent(BaseAgent):
     """报告验证 Agent - 确保报告准确且完整"""
@@ -632,8 +631,8 @@ class ReviewerAgent(BaseAgent):
 
 输出："""
         
-        max_retries = _get_max_retries()
-        retry_delay = _get_retry_delay()
+        max_retries = get_max_retries()
+        retry_delay = get_retry_base_delay()
         
         for attempt in range(max_retries):
             try:
@@ -651,9 +650,25 @@ class ReviewerAgent(BaseAgent):
                             jobs.add(job)
                 
                 return jobs
+            except LLMFatalError as e:
+                print(f"    ⚠️ LLM 提取失败（不可重试 {e.status_code}）: {e}")
+                raise
+            except LLMRetryableError as e:
+                if attempt < max_retries - 1:
+                    if e.retry_after:
+                        delay = min(e.retry_after, 60)
+                    else:
+                        base = retry_delay * (2 ** attempt)
+                        delay = min(max(base, 5) if e.is_rate_limit else base, 60)
+                    print(f"    ⚠️ LLM 提取失败（{type(e).__name__} {e.status_code}）: {e}，{delay}s 后重试 ({attempt + 2}/{max_retries})")
+                    import time
+                    time.sleep(delay)
+                else:
+                    print(f"    ⚠️ LLM 提取失败: {e}")
+                    raise
             except Exception as e:
                 if attempt < max_retries - 1:
-                    delay = retry_delay * (attempt + 1)
+                    delay = retry_delay * (2 ** attempt)
                     print(f"    ⚠️ LLM 提取失败: {e}，{delay}s 后重试 ({attempt + 2}/{max_retries})")
                     import time
                     time.sleep(delay)

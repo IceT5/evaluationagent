@@ -7,10 +7,107 @@ from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage, AIMessage
 from langchain_core.callbacks import BaseCallbackHandler
 import httpx
+import openai
 
 from evaluator.llm.tracing import traceable_llm
 
 logger = logging.getLogger(__name__)
+
+
+class LLMRetryableError(RuntimeError):
+    """可重试的 LLM 错误（429 限流 / 5xx / 超时 / 连接）。
+
+    agent 层捕获后应退避重试。retry_after 为服务端建议等待秒数（None 表示无）。
+    """
+
+    def __init__(self, message, *, status_code=None, retry_after=None, is_rate_limit=False, cause=None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.is_rate_limit = is_rate_limit
+        if cause is not None:
+            self.__cause__ = cause
+
+
+class LLMFatalError(RuntimeError):
+    """不可重试的 LLM 错误（400/401/403/404/422 等）。agent 层应直接放弃，不重试。"""
+
+    def __init__(self, message, *, status_code=None, cause=None):
+        super().__init__(message)
+        self.status_code = status_code
+        if cause is not None:
+            self.__cause__ = cause
+
+
+# 不可重试的 HTTP 状态码（鉴权/参数/权限类，重试无意义且浪费 quota）
+_FATAL_STATUS = {400, 401, 403, 404, 422}
+
+
+def _extract_retry_after(err) -> Optional[float]:
+    """从 openai.APIStatusError.response.headers 读 retry-after（秒）。失败返回 None。"""
+    try:
+        resp = getattr(err, "response", None)
+        if resp is None:
+            return None
+        val = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+        if val is None:
+            return None
+        return float(val)
+    except Exception:
+        return None
+
+
+def classify_llm_error(err):
+    """把底层异常分类为 LLMRetryableError / LLMFatalError。
+
+    非 openai 异常且非超时返回 None（调用方按原 RuntimeError 处理）。
+
+    MRO（openai 2.28.0 已真环境核对）：APIStatusError→APIError
+    （RateLimitError/AuthenticationError/BadRequestError 等皆其子类，带 status_code/response）；
+    APIConnectionError→APIError（含 APITimeoutError 子类，无 status_code）。
+    """
+    # 超时（daemon 线程 join 超时抛内置 TimeoutError，或 openai.APITimeoutError）
+    if isinstance(err, (TimeoutError, openai.APITimeoutError)):
+        return LLMRetryableError(f"LLM 调用超时: {err}", cause=err)
+    if isinstance(err, openai.APIStatusError):
+        status = getattr(err, "status_code", None)
+        if status == 429:
+            return LLMRetryableError(
+                f"LLM 限流(429): {err}",
+                status_code=429,
+                retry_after=_extract_retry_after(err),
+                is_rate_limit=True,
+                cause=err,
+            )
+        if status is not None and 500 <= status < 600:
+            return LLMRetryableError(f"LLM 服务端错误({status}): {err}", status_code=status, cause=err)
+        if status in _FATAL_STATUS:
+            return LLMFatalError(f"LLM 不可重试错误({status}): {err}", status_code=status, cause=err)
+        # 其他 4xx 保守当可重试
+        return LLMRetryableError(f"LLM 状态错误({status}): {err}", status_code=status, cause=err)
+    if isinstance(err, openai.APIConnectionError):
+        return LLMRetryableError(f"LLM 网络/连接错误: {err}", cause=err)
+    return None
+
+
+def get_max_retries() -> int:
+    """LLM 调用最大重试次数（收口，替代 ai/cicd/reviewer 三处本地 _get_*_max_retries）。"""
+    try:
+        from evaluator.config import config
+
+        return config.llm_max_retries if config else 5
+    except ImportError:
+        return 5
+
+
+def get_retry_base_delay() -> float:
+    """LLM 重试基础延迟秒数（收口，替代三处本地 _get_retry_delay）。"""
+    try:
+        from evaluator.config import config
+
+        return config.llm_retry_base_delay if config else 1.0
+    except ImportError:
+        return 1.0
 
 
 class LLMCallbackHandler(BaseCallbackHandler):
@@ -184,7 +281,10 @@ class LLMClient:
         except self._InterruptException:
             raise
         except Exception as e:
-            raise RuntimeError(f"LLM 调用失败: {e}")
+            classified = classify_llm_error(e)
+            if classified is not None:
+                raise classified
+            raise RuntimeError(f"LLM 调用失败: {e}") from e
     
     def chat_with_file(
         self,
@@ -286,15 +386,19 @@ class LLMClient:
                 raise
             except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
                 raise self._InterruptException("LLM 请求已取消")
+            except LLMFatalError:
+                # 不可重试错误（鉴权/参数等）：直接中断多轮，无意义继续
+                raise
             except Exception as e:
                 # 对齐 AI _execute_main_rounds：单轮失败不中断，跳过继续，不污染后续上下文。
+                # 可重试错误（429/5xx/超时）或其他异常：维持多轮容错语义，跳过本轮。
                 # 失败轮不加入对话历史（pop 掉本轮悬空的 HumanMessage），空占位保持
                 # responses 与 rounds 长度对齐，供下游 parse_multi_round_responses 按索引定位，
                 # 最终由 MultiRoundCheck 的 protocol_status/字段校验捕获并触发重试。
                 messages.pop()
                 responses.append("")
                 durations.append("failed")
-                print(f"  [chat_multi_round] 第 {i+1}/{len(rounds)} 轮失败，跳过继续: {e}")
+                print(f"  [chat_multi_round] 第 {i+1}/{len(rounds)} 轮失败（{type(e).__name__}），跳过继续: {e}")
                 continue
         
         return responses, durations
@@ -405,12 +509,14 @@ class LLMClient:
                         tool_call_id=tool_call.get("id", ""),
                     ))
 
+            except (LLMRetryableError, LLMFatalError):
+                raise
             except self._InterruptException:
                 raise
             except (httpx.StreamClosed, httpx.CloseError, httpx.ProtocolError):
                 raise self._InterruptException("LLM 请求已取消")
             except Exception as e:
-                raise RuntimeError(f"Tool Use 第 {iteration+1}/{max_iterations} 次迭代失败: {e}")
+                raise RuntimeError(f"Tool Use 第 {iteration+1}/{max_iterations} 次迭代失败: {e}") from e
 
         # 达到最大迭代次数，返回最后一次响应
         final_response = messages[-1].content if messages else ""
@@ -451,10 +557,14 @@ class LLMClient:
         thread.join(timeout=timeout)
 
         if thread.is_alive():
-            raise TimeoutError(f"LLM 调用超时 ({timeout}s)")
+            raise LLMRetryableError(f"LLM 调用超时 ({timeout}s)")
 
         if result["error"]:
-            raise RuntimeError(f"LLM 调用失败: {result['error']}")
+            err = result["error"]
+            classified = classify_llm_error(err)
+            if classified is not None:
+                raise classified
+            raise RuntimeError(f"LLM 调用失败: {err}") from err
 
         if result["response"] is None:
             raise RuntimeError("LLM 调用未返回结果")
@@ -498,10 +608,14 @@ class LLMClient:
         thread.join(timeout=timeout)
         
         if thread.is_alive():
-            raise TimeoutError(f"LLM 调用超时 ({timeout}s)")
+            raise LLMRetryableError(f"LLM 调用超时 ({timeout}s)")
         
         if result["error"]:
-            raise RuntimeError(f"LLM 调用失败: {result['error']}")
+            err = result["error"]
+            classified = classify_llm_error(err)
+            if classified is not None:
+                raise classified
+            raise RuntimeError(f"LLM 调用失败: {err}") from err
         
         if result["response"] is None:
             raise RuntimeError("LLM 调用未返回结果")

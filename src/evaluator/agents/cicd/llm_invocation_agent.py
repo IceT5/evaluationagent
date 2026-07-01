@@ -21,6 +21,12 @@ except ImportError:
 from evaluator.utils import parallel_execute
 from evaluator.state import EvaluatorState
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
+from evaluator.llm.client import (
+    LLMRetryableError,
+    LLMFatalError,
+    get_max_retries,
+    get_retry_base_delay,
+)
 
 # 导入中断控制器
 try:
@@ -773,13 +779,6 @@ def _format_recommendations(recommendations: list) -> str:
         lines.append(f"| {priority} | {content} | {benefit} |")
     return "\n".join(lines)
 
-def _get_llm_max_retries() -> int:
-    return config.llm_max_retries if config and HAS_CONFIG else 5
-
-def _get_retry_delay() -> float:
-    return config.llm_retry_base_delay if config and HAS_CONFIG else 1.0
-
-
 class LLMInvocationAgent(BaseAgent):
     """LLM 调用 Agent
     
@@ -1453,8 +1452,8 @@ class LLMInvocationAgent(BaseAgent):
             total: 总批次数
             batch_meta: 批次元数据（包含 phase_b_entities）
         """
-        max_retries = _get_llm_max_retries()
-        retry_delay_base = _get_retry_delay()
+        max_retries = get_max_retries()
+        retry_delay_base = get_retry_base_delay()
         batch_meta = batch_meta or {}
         phase_b_entities = batch_meta.get("phase_b_entities", []) or []
 
@@ -1560,13 +1559,29 @@ class LLMInvocationAgent(BaseAgent):
 
             except InterruptException:
                 raise
-            except Exception as e:
+            except LLMFatalError:
+                # 不可重试（鉴权/参数等）：直接失败，不浪费重试额度
+                raise
+            except LLMRetryableError as e:
                 if attempt < max_retries - 1:
-                    delay = retry_delay_base * 10 * (attempt + 1)
-                    print(f"  [TwoStage-{index}/{total}] 失败，{delay}s 后重试 {attempt + 2}/{max_retries}...")
+                    # 优先尊重服务端 retry_after（封顶 60s 防超大值）；否则指数退避 base*2^attempt
+                    if e.retry_after:
+                        delay = min(e.retry_after, 60)
+                    else:
+                        # 无 retry_after：429 限流 floor 5s 防加剧限流；其他指数退避 base*2^attempt
+                        base = retry_delay_base * (2 ** attempt)
+                        delay = min(max(base, 5) if e.is_rate_limit else base, 60)
+                    print(f"  [TwoStage-{index}/{total}] {type(e).__name__}({e.status_code})，{delay}s 后重试 {attempt + 2}/{max_retries}...")
                     self._interruptible_sleep(delay)
                 else:
-                    raise e
+                    raise
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    delay = retry_delay_base * (2 ** attempt)
+                    print(f"  [TwoStage-{index}/{total}] 失败: {e}，{delay}s 后重试 {attempt + 2}/{max_retries}...")
+                    self._interruptible_sleep(delay)
+                else:
+                    raise
 
         return {'success': False, 'error': 'max retries exceeded'}
 

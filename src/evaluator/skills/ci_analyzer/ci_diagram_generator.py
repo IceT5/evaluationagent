@@ -11,7 +11,7 @@ import re
 import math
 from pathlib import Path
 from typing import Dict, List, Any, Optional
-from evaluator.utils.prompt_utils import split_items_by_tokens
+from evaluator.utils.prompt_utils import split_items_by_tokens, count_tokens
 
 
 def parse_llm_response(llm_response: str) -> str:
@@ -889,7 +889,7 @@ def _split_workflows_by_tokens(
     scripts = raw_data.get("scripts", [])
 
     max_batch_tokens = int(config.llm_max_tokens * config.max_batch_prompt_ratio)
-    fixed_overhead = len(global_context) + 2000 + 20 * 100
+    fixed_overhead = count_tokens(global_context) + 2000 + 20 * 100
 
     def get_wf_size(wf_name: str) -> int:
         return _calculate_workflow_detail_size(wf_name, workflows[wf_name], scripts, raw_data)

@@ -12,6 +12,12 @@ from typing import Any, Dict, List, Optional
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
 from evaluator.utils.concurrency import parallel_execute
+from evaluator.llm.client import (
+    LLMRetryableError,
+    LLMFatalError,
+    get_max_retries,
+    get_retry_base_delay,
+)
 
 try:
     from evaluator.core.interrupt import interrupt_controller, InterruptException
@@ -23,24 +29,6 @@ except ImportError:
         def check(self):
             pass
     interrupt_controller = _DummyInterrupt()
-
-
-def _get_llm_max_retries() -> int:
-    """获取 LLM 最大重试次数"""
-    try:
-        from evaluator.config import config
-        return config.llm_max_retries if config else 5
-    except ImportError:
-        return 5
-
-
-def _get_retry_delay() -> float:
-    """获取 LLM 重试基础延迟"""
-    try:
-        from evaluator.config import config
-        return config.llm_retry_base_delay if config else 1.0
-    except ImportError:
-        return 1.0
 
 
 def _get_tool_use_timeout() -> int:
@@ -317,8 +305,8 @@ class AILLMInvocationAgent(BaseAgent):
 
         与 CICD 的 _two_stage_batch_call_single 保持一致的重试策略
         """
-        max_retries = _get_llm_max_retries()
-        retry_delay_base = _get_retry_delay()
+        max_retries = get_max_retries()
+        retry_delay_base = get_retry_base_delay()
 
         for attempt in range(max_retries):
             if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
@@ -331,14 +319,28 @@ class AILLMInvocationAgent(BaseAgent):
                 )
             except InterruptException:
                 raise
-            except Exception as e:
+            except LLMFatalError:
+                raise
+            except LLMRetryableError as e:
                 if attempt < max_retries - 1:
-                    delay = retry_delay_base * 10 * (attempt + 1)
+                    if e.retry_after:
+                        delay = min(e.retry_after, 60)
+                    else:
+                        base = retry_delay_base * (2 ** attempt)
+                        delay = min(max(base, 5) if e.is_rate_limit else base, 60)
                     batch_idx = batch_input.get("batch_index", "?")
-                    print(f"  [AIInvoke] Batch {batch_idx} 失败，{delay}s 后重试 {attempt + 2}/{max_retries}...")
+                    print(f"  [AIInvoke] Batch {batch_idx} {type(e).__name__}({e.status_code})，{delay}s 后重试 {attempt + 2}/{max_retries}...")
                     self._interruptible_sleep(delay)
                 else:
-                    raise e
+                    raise
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    delay = retry_delay_base * (2 ** attempt)
+                    batch_idx = batch_input.get("batch_index", "?")
+                    print(f"  [AIInvoke] Batch {batch_idx} 失败: {e}，{delay}s 后重试 {attempt + 2}/{max_retries}...")
+                    self._interruptible_sleep(delay)
+                else:
+                    raise
 
         return {
             "success": False,
