@@ -32,7 +32,11 @@ class AIRetryHandlingAgent(BaseAgent):
         batch_ctx = state.get("ai_batch_input_context") or {}
         multi_round_check = state.get("ai_multi_round_check_result") or {}
         retry_count = state.get("ai_retry_count", 0)
-        max_retries = 2  # Max 2 retries (3 attempts total)
+        try:
+            from evaluator.config import config
+            max_retries = config.max_retries  # 对齐 CICD（默认 3）
+        except ImportError:
+            max_retries = 3
 
         # Debug: log what we're checking
         print(f"  [AIRetry] Debug: multi_round_check status = {multi_round_check.get('status', 'N/A')}")
