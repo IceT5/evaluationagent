@@ -43,4 +43,10 @@
 - 根因：`CommandParser` compare 正则把可选参数顺序写死（--version-a/--version-b/--type/--dim），本次帮助示例改为 --type 在前与之矛盾，整条正则失配。
 - 修复（cli/app.py）：正则放宽为捕获 `options` 残串 + 新增 `_parse_compare_options` token 解析（顺序无关，向后兼容）；帮助文案标注顺序任意。
 - 测试：tests/cli/test_command_parser.py 7 用例全过（含用户报错顺序）。本次交付遗漏，归因于首次修复未覆盖"正则顺序固定"这一既有约束。
+
+【补充修复 2（实测）：latest 解析 + 版本字典序】
+- 用户 `/compare A B --type ai --version-a <v>`（未指定 B 版本）报"B 的 AI 数据不存在"，实际数据存在。
+- 根因（storage/manager.py 双 bug）：① `_get_version_dir(None)` 只认 `is_symlink()`，Windows 无 symlink 权限时 `_create_latest_link` fallback 出的 copytree 实体目录被忽略；② `_list_versions` 字典序排序，`v9_..` > `v104_..`（'9'>'1'），`versions[-1]` 指向 v9 老版本而非最新 v104。
+- 修复：`is_symlink()` → `exists()`（symlink/copytree 都识别为 latest）；字典序 → 数值序（按 `v<num>_` 的 num 排序）。
+- 真实数据验证 TensorRT-LLM 解析到 latest（ai_data.json 存在）；tests/storage 8 passed。
 - changed_files: ["F:\\code\\evaluationagent\\src\\evaluator\\agents\\compare_agent.py","F:\\code\\evaluationagent\\src\\evaluator\\cli\\app.py","F:\\code\\evaluationagent\\src\\storage\\manager.py","F:\\code\\evaluationagent\\tests\\agents\\test_compare_agent.py","F:\\code\\evaluationagent\\tests\\storage\\__init__.py","F:\\code\\evaluationagent\\tests\\storage\\test_version_dir_prefix.py","F:\\code\\evaluationagent\\tests\\cli\\__init__.py","F:\\code\\evaluationagent\\tests\\cli\\test_compare_render.py"]

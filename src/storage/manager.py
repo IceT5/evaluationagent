@@ -2,6 +2,7 @@
 
 import os
 import json
+import re
 import shutil
 from pathlib import Path
 from datetime import datetime
@@ -69,7 +70,9 @@ class StorageManager:
         project_dir = self._get_project_dir(project_name)
         if version_id is None:
             latest_link = project_dir / "latest"
-            if latest_link.is_symlink():
+            # latest 可能是 symlink，也可能是 Windows 无符号链接权限时
+            # _create_latest_link fallback 出的实体目录（copytree 拷贝）。两者都识别为 latest。
+            if latest_link.exists():
                 return latest_link.resolve()
             versions = self._list_versions(project_name)
             if not versions:
@@ -184,7 +187,14 @@ class StorageManager:
             for d in project_dir.iterdir()
             if d.is_dir() and d.name.startswith("v") and d.name != "latest"
         ]
-        versions.sort()
+        # 数值序排序（按 v<num>_ 的 num）：字典序会让 v9 > v104（'9'>'1'），
+        # 导致 versions[-1] 指向老版本而非最新。version_id 格式 v<序号>_<时间戳>。
+
+        def _num(name: str) -> tuple[int, str]:
+            m = re.match(r"v(\d+)_", name)
+            return (int(m.group(1)) if m else 0, name)
+
+        versions.sort(key=_num)
         return versions
 
     def list_versions(self, project_name: str) -> list[str]:

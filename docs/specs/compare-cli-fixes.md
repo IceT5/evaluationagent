@@ -302,3 +302,20 @@ def _get_version_dir(self, project_name: str, version_id: Optional[str] = None) 
 - 帮助文案补「（--type / --version-a / --version-b / --dim 顺序任意）」
 
 **测试**：`tests/cli/test_command_parser.py`（7 用例：`--type` 在前 / 原顺序兼容 / 无 flag / 省 --type / --dim+--type / --dim 在 --type 前不被吃掉 / 非法 --type 忽略）。
+
+---
+
+## 补充修复 2（实测发现）：latest 解析 + 版本号字典序
+
+**问题**：`/compare A B --type ai --version-a <v>` 只指定 A 版本时，B 走默认 latest。报错"B 的 AI 分析数据不存在"但数据实际存在（实测 TensorRT-LLM）。
+
+**根因（双 bug，`storage/manager.py`）**：
+1. `_get_version_dir(None)` 只认 `latest.is_symlink()`。Windows 无 symlink 权限时 `_create_latest_link` fallback 到 copytree，latest 成实体目录 → `is_symlink()` False → 忽略 latest，fallback 到 `versions[-1]`。
+2. `_list_versions` 字典序排序。version_id `v<num>_<ts>` 字典序 ≠ 数值序：`v9_..` > `v104_..`（'9'>'1'）→ `versions[-1]` = v9（4 月老版本，无 ai 数据），而非真正的最新 v104。
+
+**修法**：
+- `_get_version_dir(None)`: `is_symlink()` → `exists()`（symlink 与 copytree 实体目录都识别为 latest）
+- `_list_versions`: 数值序排序（按 `v<num>_` 的 num），`versions[-1]` 真正指向最新版本
+
+**验证**：真实数据 TensorRT-LLM 解析到 latest（v104 copytree），`ai_data.json` 存在。
+**测试**：`test_get_version_dir_none_copytree_latest` + `test_list_versions_numeric_sort`。

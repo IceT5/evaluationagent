@@ -65,3 +65,45 @@ class TestGetVersionDirPrefix:
         d = sm._get_version_dir("p1", None)
         # _list_versions sort 后取 [-1]
         assert d.name == "v2_20260702_090000"
+
+    def test_get_version_dir_none_copytree_latest(self, tmp_path):
+        """latest 为实体目录（Windows 无 symlink 权限时 copytree fallback）也应识别为 latest，
+        而非 fallback 到 versions[-1]（回归用户实测：TensorRT-LLM latest 是 copytree 实体目录）。"""
+        sm = StorageManager(data_dir=str(tmp_path))
+        proj_dir = tmp_path / "projects" / "p1"
+        proj_dir.mkdir(parents=True)
+        (proj_dir / "v1_20260701_120000").mkdir()
+        (proj_dir / "v2_20260702_090000").mkdir()
+        # latest 是实体目录（copytree），不是 symlink
+        latest = proj_dir / "latest"
+        latest.mkdir()
+        (latest / "ai_data.json").write_text("{}", encoding="utf-8")
+        d = sm._get_version_dir("p1", None)
+        assert d.name == "latest"
+
+    def test_list_versions_numeric_sort(self, tmp_path):
+        """_list_versions 数值序：v104 是最新，不是字典序最大的 v9（回归字典序 bug）。"""
+        sm = StorageManager(data_dir=str(tmp_path))
+        _make_versions(
+            tmp_path,
+            "p1",
+            [
+                "v1_20260401_120000",
+                "v9_20260409_120000",
+                "v10_20260410_120000",
+                "v100_20260601_120000",
+                "v104_20260623_155932",
+            ],
+        )
+        versions = sm._list_versions("p1")
+        # 数值序：v1 < v9 < v10 < v100 < v104
+        assert versions == [
+            "v1_20260401_120000",
+            "v9_20260409_120000",
+            "v10_20260410_120000",
+            "v100_20260601_120000",
+            "v104_20260623_155932",
+        ]
+        # 无 latest 时 _get_version_dir(None) 取数值最大 v104（不是字典序的 v9）
+        d = sm._get_version_dir("p1", None)
+        assert d.name == "v104_20260623_155932"
