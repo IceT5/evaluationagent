@@ -1,5 +1,28 @@
 # Changelog - 更新日志
 
+## 2026-07-02 — /compare CLI 实测问题修复（3 bug + 默认 both + 版本前缀匹配）
+
+> spec `docs/specs/compare-cli-fixes.md`。修 3 个活跃 bug + 体验改进。独立 review verdict=issues（1 项重要 blocker 待修：both 模式双重 `save_comparison` 导致 AI 报告孤儿，见末节）。
+
+### 🎯 改动
+- **bug#1 NameError**：`CompareAgent._run_cicd_compare` 漏取 `version_a/version_b`，配 LLM 时 `:199 get_version_dir` 抛 `name 'version_a' is not defined` 被 except 静默降级（`semantic_diff` 永远 None）。补 2 行取值修复。
+- **bug#2 展示层**：`cli/app.py _handle_compare` 原展示层只渲染 CICD 顶层字段，`--type both` 终端不显示 AI 维度、`--type ai` 因 `None:.0f` 崩溃。重构为按 `analysis_type` 分支渲染，抽 `_render_cicd_compare_output` / `_render_ai_compare_output`（both 模式先将 `ai_diff` 归一化为无前缀 dict，渲染层单一入参形态，全 None 防护）。AI 渲染补齐新增/移除 Items + 配置差异段。
+- **bug#3 帮助文案**：`--version-a/b` 补格式说明（`v<序号>_<时间戳>`）+ 示例；`--dim` 补合法值。
+- **--type 默认 both**：省略 `--type` 由报错改为默认 `both`（带提示）。产品决策。
+- **版本前缀模糊匹配**：`storage/manager.py _get_version_dir` 加前缀匹配（`v1` → `v1_<时间戳>`），精确优先保证向后兼容；用 `version_id + "_"` 前缀规避 `v1` 误撞 `v10_`；多匹配报 `Ambiguous` ValueError，不静默猜测。
+
+### 🧪 验证
+- L2 单测：22/22 通过（`test_compare_agent.py` + 新建 `tests/storage/test_version_dir_prefix.py` 6 例 + `tests/cli/test_compare_render.py` 4 例）
+- L1 静态：ruff 本次未新增错误（既有 F541/F841 行号位移）
+- 独立 review：`docs/reviews/compare-cli-fixes.md` verdict=issues
+
+### ⚠️ 行为变化
+- `/compare A B`（省略 `--type`）默认 `both`，不再报错；cicd-only 用户需显式 `--type cicd`
+- `--version-a v1` 支持前缀简写（原仅精确匹配）
+
+### 🔴 待修 blocker（review 指出）
+- **both 模式双重 `save_comparison`**：`_run_cicd_compare`(`:268`) 与 `_run_ai_compare`(`:406`) 各自落盘生成独立 `comparison_id`/目录，both 模式下 AI 报告成为孤儿（`comparison_dir` 继承自 CICD 侧，AI 的 `compare.html/md` 不可达）。建议 both 模式合并 `comparison_result` 后只 `save_comparison` 一次。
+
 ## 2026-07-02 — AI 工程化对比对齐 CICD（/compare --type ai/both 补全）
 
 > spec `docs/specs/ai-compare-align-cicd.md`，走完整 feature-pipeline（design-reviewer 评审 + verify 四层 + code-reviewer review pass）。

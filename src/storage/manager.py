@@ -34,15 +34,15 @@ class StorageManager:
                 self.data_dir = Path(env_data_dir)
             else:
                 # 2. 用户目录
-                if os.name == 'nt':  # Windows
-                    app_data = os.getenv('APPDATA') or os.getenv('LOCALAPPDATA')
+                if os.name == "nt":  # Windows
+                    app_data = os.getenv("APPDATA") or os.getenv("LOCALAPPDATA")
                     if app_data:
                         self.data_dir = Path(app_data) / "eval-agent" / "data"
                     else:
                         self.data_dir = Path.home() / ".eval-agent" / "data"
                 else:  # Linux/Mac
                     self.data_dir = Path.home() / ".eval-agent" / "data"
-                
+
                 # 3. 开发环境（仅在用户目录不存在时）
                 if not self.data_dir.exists():
                     project_root = Path(__file__).parent.parent.parent
@@ -74,8 +74,29 @@ class StorageManager:
             versions = self._list_versions(project_name)
             if not versions:
                 raise ValueError(f"No versions found for project: {project_name}")
-            version_id = versions[-1]
-        return project_dir / version_id
+            return project_dir / versions[-1]
+
+        # 精确匹配优先（向后兼容）
+        exact = project_dir / version_id
+        if exact.exists():
+            return exact
+
+        # 前缀模糊匹配：v1 → v1_20260701_120000
+        # 用 version_id + "_" 做前缀，避免 "v1" 误匹配 "v10_"
+        versions = self._list_versions(project_name)
+        matches = [v for v in versions if v.startswith(version_id + "_")]
+        if len(matches) == 1:
+            return project_dir / matches[0]
+        if not matches:
+            raise ValueError(
+                f"Version not found: {version_id} for project {project_name}"
+                + (f" (available: {versions[-3:]})" if versions else " (no versions)")
+            )
+        # 多匹配：序号由 generate_version_id 保证唯一，此分支理论上不可达；
+        # 但防人为建目录/并发撞车——报错提示候选，不静默猜测
+        raise ValueError(
+            f"Ambiguous version '{version_id}' for project {project_name}, candidates: {matches}"
+        )
 
     def _get_comparison_dir(self, comparison_id: str) -> Path:
         safe_name = self._sanitize_name(comparison_id)
@@ -128,22 +149,22 @@ class StorageManager:
     def get_project_metadata(self, name: str) -> Optional[ProjectMetadata]:
         index = self._load_project_index()
         return index.get_project(name)
-    
+
     def get_latest_version_dir(self, project_name: str) -> Optional[Path]:
         """获取项目的最新版本目录
-        
+
         Returns:
             Path 或 None（如果项目不存在）
         """
         return self.get_version_dir(project_name, None)
-    
+
     def get_version_dir(self, project_name: str, version: Optional[str] = None) -> Optional[Path]:
         """获取项目的指定版本目录
-        
+
         Args:
             project_name: 项目名称
             version: 版本号，None 表示最新版本
-        
+
         Returns:
             Path 或 None（如果项目不存在或版本不存在）
         """
@@ -153,13 +174,14 @@ class StorageManager:
             return self._get_version_dir(project_name, version)
         except ValueError:
             return None
-    
+
     def _list_versions(self, project_name: str) -> list[str]:
         project_dir = self._get_project_dir(project_name)
         if not project_dir.exists():
             return []
         versions = [
-            d.name for d in project_dir.iterdir()
+            d.name
+            for d in project_dir.iterdir()
             if d.is_dir() and d.name.startswith("v") and d.name != "latest"
         ]
         versions.sort()
@@ -188,6 +210,7 @@ class StorageManager:
                 latest_link.unlink()
             else:
                 import shutil
+
                 if old_link.exists():
                     shutil.rmtree(old_link)
                 latest_link.rename(old_link)
@@ -195,8 +218,10 @@ class StorageManager:
             latest_link.symlink_to(version_id, target_is_directory=True)
         except OSError:
             import sys
+
             if sys.platform == "win32":
                 import shutil
+
                 if latest_link.exists():
                     shutil.rmtree(latest_link)
                 shutil.copytree(project_dir / version_id, latest_link)
@@ -281,10 +306,14 @@ class StorageManager:
 
         return {
             "metadata": self._load_json(version_dir / "metadata.json") or {},
-            "ci_data": self._load_json(version_dir / "cicd" / "ci_data.json") or self._load_json(version_dir / "ci_data.json") or {},
+            "ci_data": self._load_json(version_dir / "cicd" / "ci_data.json")
+            or self._load_json(version_dir / "ci_data.json")
+            or {},
             "cicd_report_md": self._load_text(version_dir / "report.md") or "",
             "report_html": self._load_text(version_dir / "report.html") or "",
-            "architecture_json": self._load_json(version_dir / "cicd" / "architecture.json") or self._load_json(version_dir / "architecture.json") or {},
+            "architecture_json": self._load_json(version_dir / "cicd" / "architecture.json")
+            or self._load_json(version_dir / "architecture.json")
+            or {},
         }
 
     def delete_project(self, project_name: str, version_id: Optional[str] = None) -> bool:
@@ -346,7 +375,9 @@ class StorageManager:
         index = self._load_comparison_index()
         existing_ids = [c.get("comparison_id") for c in index.comparisons]
 
-        comparison_id = ComparisonMetadata.generate_comparison_id(project_a, project_b, existing_ids)
+        comparison_id = ComparisonMetadata.generate_comparison_id(
+            project_a, project_b, existing_ids
+        )
 
         metadata = ComparisonMetadata(
             comparison_id=comparison_id,

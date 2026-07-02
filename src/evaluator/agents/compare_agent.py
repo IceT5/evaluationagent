@@ -18,12 +18,14 @@ from .base_agent import BaseAgent, AgentMeta
 
 try:
     from evaluator.llm import LLMClient
+
     HAS_LLM = True
 except ImportError:
     HAS_LLM = False
 
 try:
     from markdown_it import MarkdownIt
+
     HAS_MARKDOWN = True
 except ImportError:
     HAS_MARKDOWN = False
@@ -38,7 +40,6 @@ class CompareInput(TypedDict):
 
 
 class CompareAgent(BaseAgent):
-
     @classmethod
     def describe(cls) -> AgentMeta:
         return AgentMeta(
@@ -49,7 +50,7 @@ class CompareAgent(BaseAgent):
             outputs=["comparison_result", "comparison_dir"],
             dependencies=[],
         )
-    
+
     def __init__(
         self,
         storage_manager: Optional[StorageManager] = None,
@@ -69,7 +70,7 @@ class CompareAgent(BaseAgent):
                 "comparison_result": None,
                 "errors": state.get("errors", []) + [f"CompareAgent: {e}"],
             }
-    
+
     def _run_impl(self, state: Dict[str, Any]) -> Dict[str, Any]:
         project_a = state.get("project_a")
         project_b = state.get("project_b")
@@ -120,34 +121,50 @@ class CompareAgent(BaseAgent):
         if analysis_type == "ai":
             return self._run_ai_compare(state, data_a, data_b, metadata_a, metadata_b)
         elif analysis_type == "both":
-            return self._run_both_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+            return self._run_both_compare(
+                state, data_a, data_b, metadata_a, metadata_b, selected_dimensions
+            )
         else:
-            return self._run_cicd_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+            return self._run_cicd_compare(
+                state, data_a, data_b, metadata_a, metadata_b, selected_dimensions
+            )
 
     def _run_cicd_compare(
         self,
         state: Dict[str, Any],
-        data_a: Dict, data_b: Dict,
-        metadata_a: Dict, metadata_b: Dict,
+        data_a: Dict,
+        data_b: Dict,
+        metadata_a: Dict,
+        metadata_b: Dict,
         selected_dimensions: List[str],
+        *,
+        _persist: bool = True,
     ) -> Dict[str, Any]:
-        """CICD 对比（原有逻辑）"""
+        """CICD 对比（原有逻辑）
+
+        _persist=False 时跳过 save_comparison（供 _run_both_compare 合并后单次 save，
+        避免 CICD/AI 各落一份造成 AI 报告孤儿）。compare_md/compare_html 仍随返回带出。
+        """
         project_a = state.get("project_a")
         project_b = state.get("project_b")
+        version_a = state.get("version_a")  # bug#1：原漏取导致下方 :199 NameError
+        version_b = state.get("version_b")
 
         ci_data_a = data_a.get("ci_data") or {}
         ci_data_b = data_b.get("ci_data") or {}
-        
+
         if not ci_data_a:
             return {
                 **state,
-                "errors": state.get("errors", []) + [f"{project_a} 的 CI/CD 数据不完整，请先完成分析"],
+                "errors": state.get("errors", [])
+                + [f"{project_a} 的 CI/CD 数据不完整，请先完成分析"],
                 "comparison_result": None,
             }
         if not ci_data_b:
             return {
                 **state,
-                "errors": state.get("errors", []) + [f"{project_b} 的 CI/CD 数据不完整，请先完成分析"],
+                "errors": state.get("errors", [])
+                + [f"{project_b} 的 CI/CD 数据不完整，请先完成分析"],
                 "comparison_result": None,
             }
 
@@ -178,8 +195,12 @@ class CompareAgent(BaseAgent):
                 dim_results.append(result)
 
             scores = self._calculate_dimension_score(
-                dim_results, project_a, project_b, dim_key, 
-                metrics_a.get(dim_key, {}), metrics_b.get(dim_key, {})
+                dim_results,
+                project_a,
+                project_b,
+                dim_key,
+                metrics_a.get(dim_key, {}),
+                metrics_b.get(dim_key, {}),
             )
             dim_results_obj = DimensionResult(
                 name=dim_config["name"],
@@ -210,14 +231,23 @@ class CompareAgent(BaseAgent):
             except Exception as e:
                 print(f"  [WARN] LLM 分析失败: {e}，使用规则分析")
                 summary = self._generate_summary(
-                    project_a, project_b, dimension_results, dimension_scores, metadata_a, metadata_b
+                    project_a,
+                    project_b,
+                    dimension_results,
+                    dimension_scores,
+                    metadata_a,
+                    metadata_b,
                 )
-                recommendations = self._generate_recommendations(metrics_a, metrics_b, dimension_results)
+                recommendations = self._generate_recommendations(
+                    metrics_a, metrics_b, dimension_results
+                )
         else:
             summary = self._generate_summary(
                 project_a, project_b, dimension_results, dimension_scores, metadata_a, metadata_b
             )
-            recommendations = self._generate_recommendations(metrics_a, metrics_b, dimension_results)
+            recommendations = self._generate_recommendations(
+                metrics_a, metrics_b, dimension_results
+            )
 
         dimensions_dicts = [self._dim_to_dict(d) for d in dimension_results]
 
@@ -234,20 +264,26 @@ class CompareAgent(BaseAgent):
             recommendations=recommendations,
         )
 
-        compare_md = self._generate_compare_markdown(comparison_result, data_a, data_b, dimension_results)
-        compare_html = self._generate_compare_html(comparison_result, data_a, data_b, dimension_results)
-
-        comparison_id = self.storage.save_comparison(
-            project_a=project_a,
-            project_b=project_b,
-            version_a=metadata_a.get("version_id"),
-            version_b=metadata_b.get("version_id"),
-            compare_md=compare_md,
-            compare_html=compare_html,
-            dimensions=selected_dimensions,
+        compare_md = self._generate_compare_markdown(
+            comparison_result, data_a, data_b, dimension_results
+        )
+        compare_html = self._generate_compare_html(
+            comparison_result, data_a, data_b, dimension_results
         )
 
-        comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
+        comparison_id = ""
+        comparison_dir = ""
+        if _persist:
+            comparison_id = self.storage.save_comparison(
+                project_a=project_a,
+                project_b=project_b,
+                version_a=metadata_a.get("version_id"),
+                version_b=metadata_b.get("version_id"),
+                compare_md=compare_md,
+                compare_html=compare_html,
+                dimensions=selected_dimensions,
+            )
+            comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
 
         return {
             **state,
@@ -261,6 +297,7 @@ class CompareAgent(BaseAgent):
                 "semantic_diff": semantic_diff,
                 "dimensions": dimensions_dicts,
                 "recommendations": recommendations,
+                "compare_md": compare_md,
                 "compare_html": compare_html,
             },
             "comparison_dir": comparison_dir,
@@ -269,10 +306,17 @@ class CompareAgent(BaseAgent):
     def _run_ai_compare(
         self,
         state: Dict[str, Any],
-        data_a: Dict, data_b: Dict,
-        metadata_a: Dict, metadata_b: Dict,
+        data_a: Dict,
+        data_b: Dict,
+        metadata_a: Dict,
+        metadata_b: Dict,
+        *,
+        _persist: bool = True,
     ) -> Dict[str, Any]:
-        """AI 工程化分析对比（对齐 CICD：维度体系 + 结构化对比 + 配置差异 + 改进建议 + HTML）"""
+        """AI 工程化分析对比（对齐 CICD：维度体系 + 结构化对比 + 配置差异 + 改进建议 + HTML）
+
+        _persist=False 时跳过 save_comparison（供 _run_both_compare 合并后单次 save）。
+        """
         project_a = state.get("project_a")
         project_b = state.get("project_b")
 
@@ -283,13 +327,15 @@ class CompareAgent(BaseAgent):
         if not ai_data_a:
             return {
                 **state,
-                "errors": state.get("errors", []) + [f"{project_a} 的 AI 分析数据不存在，请先完成分析"],
+                "errors": state.get("errors", [])
+                + [f"{project_a} 的 AI 分析数据不存在，请先完成分析"],
                 "comparison_result": None,
             }
         if not ai_data_b:
             return {
                 **state,
-                "errors": state.get("errors", []) + [f"{project_b} 的 AI 分析数据不存在，请先完成分析"],
+                "errors": state.get("errors", [])
+                + [f"{project_b} 的 AI 分析数据不存在，请先完成分析"],
                 "comparison_result": None,
             }
 
@@ -318,7 +364,9 @@ class CompareAgent(BaseAgent):
         removed_domains = sorted(domains_a - domains_b)
 
         # AI 维度体系：评分维度（消费 analysis_summary.scores，不经 LLM）+ 结构健康度维度
-        dimension_results = self._build_ai_dimensions(summary_a, summary_b, ai_data_a, ai_data_b, sf_a, sf_b)
+        dimension_results = self._build_ai_dimensions(
+            summary_a, summary_b, ai_data_a, ai_data_b, sf_a, sf_b
+        )
         dimensions_dicts = [self._dim_to_dict(d) for d in dimension_results]
 
         # 改进建议：消费两边 recommendations + 结构指标差距规则补充
@@ -328,14 +376,24 @@ class CompareAgent(BaseAgent):
 
         # 总结
         summary = self._generate_ai_summary(
-            project_a, project_b, items_a, items_b, added_items, removed_items,
-            common_items, domains_a, domains_b, dimension_results,
+            project_a,
+            project_b,
+            items_a,
+            items_b,
+            added_items,
+            removed_items,
+            common_items,
+            domains_a,
+            domains_b,
+            dimension_results,
         )
 
         # LLM 语义对比（可选，有 LLM 才做）
         semantic_diff = ""
         if summary_a and summary_b and self.llm and HAS_LLM:
-            semantic_diff = self._analyze_ai_semantic_diff(project_a, project_b, summary_a, summary_b)
+            semantic_diff = self._analyze_ai_semantic_diff(
+                project_a, project_b, summary_a, summary_b
+            )
 
         comparison_result = {
             "comparison_id": "",
@@ -354,26 +412,31 @@ class CompareAgent(BaseAgent):
             "semantic_diff": semantic_diff,
         }
 
-        compare_md = self._generate_ai_compare_md(comparison_result, items_a, items_b, semantic_diff)
+        compare_md = self._generate_ai_compare_md(
+            comparison_result, items_a, items_b, semantic_diff
+        )
         compare_html = self._generate_ai_compare_html(comparison_result, dimension_results)
 
-        comparison_id = self.storage.save_comparison(
-            project_a=project_a,
-            project_b=project_b,
-            version_a=metadata_a.get("version_id"),
-            version_b=metadata_b.get("version_id"),
-            compare_md=compare_md,
-            compare_html=compare_html,
-            dimensions=[],
-        )
-
-        comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
+        comparison_id = ""
+        comparison_dir = ""
+        if _persist:
+            comparison_id = self.storage.save_comparison(
+                project_a=project_a,
+                project_b=project_b,
+                version_a=metadata_a.get("version_id"),
+                version_b=metadata_b.get("version_id"),
+                compare_md=compare_md,
+                compare_html=compare_html,
+                dimensions=[],
+            )
+            comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
 
         return {
             **state,
             "comparison_result": {
                 **comparison_result,
                 "comparison_id": comparison_id,
+                "compare_md": compare_md,
                 "compare_html": compare_html,
             },
             "comparison_dir": comparison_dir,
@@ -382,22 +445,48 @@ class CompareAgent(BaseAgent):
     def _run_both_compare(
         self,
         state: Dict[str, Any],
-        data_a: Dict, data_b: Dict,
-        metadata_a: Dict, metadata_b: Dict,
+        data_a: Dict,
+        data_b: Dict,
+        metadata_a: Dict,
+        metadata_b: Dict,
         selected_dimensions: List[str],
     ) -> Dict[str, Any]:
-        """同时对比 CICD 和 AI"""
-        # 先跑 CICD 对比
-        cicd_result = self._run_cicd_compare(state, data_a, data_b, metadata_a, metadata_b, selected_dimensions)
+        """同时对比 CICD 和 AI。
+
+        两次子对比均 _persist=False（不落盘），合并 md/html 后只 save_comparison 一次，
+        避免 CICD 与 AI 各落一份造成 AI 报告孤儿（review blocker）。
+        """
+        # 先跑 CICD 对比（不落盘）
+        cicd_result = self._run_cicd_compare(
+            state, data_a, data_b, metadata_a, metadata_b, selected_dimensions, _persist=False
+        )
         if cicd_result.get("errors"):
             return cicd_result
 
-        # 再跑 AI 对比
-        ai_result = self._run_ai_compare(state, data_a, data_b, metadata_a, metadata_b)
+        # 再跑 AI 对比（不落盘）
+        ai_result = self._run_ai_compare(
+            state, data_a, data_b, metadata_a, metadata_b, _persist=False
+        )
 
-        # 合并结果（整体透传 AI 结构化字段，both 模式 AI 侧 score 不与 CICD 相加/求均）
-        comparison_result = cicd_result.get("comparison_result", {})
+        cicd_cr = cicd_result.get("comparison_result", {})
         ai_cr = ai_result.get("comparison_result", {})
+
+        # 合并报告：CICD 为主，AI 段追加
+        merged_md = cicd_cr.get("compare_md", "")
+        if ai_cr.get("compare_md"):
+            merged_md = (
+                merged_md + "\n\n---\n\n" + ai_cr["compare_md"]
+                if merged_md
+                else ai_cr["compare_md"]
+            )
+        merged_html = self._merge_html(
+            cicd_cr.get("compare_html", ""), ai_cr.get("compare_html", "")
+        )
+
+        # 合并 comparison_result（CICD 字段 + ai_diff；剥离内部 compare_md/compare_html）
+        comparison_result = {
+            k: v for k, v in cicd_cr.items() if k not in ("compare_md", "compare_html")
+        }
         if ai_cr:
             comparison_result["ai_diff"] = {
                 "added_items": ai_cr.get("added_items", []),
@@ -410,12 +499,47 @@ class CompareAgent(BaseAgent):
                 "ai_recommendations": ai_cr.get("recommendations", []),
                 "ai_semantic_diff": ai_cr.get("semantic_diff", ""),
             }
-            comparison_result["analysis_type"] = "both"
+        comparison_result["analysis_type"] = "both"
+
+        # 单次落盘（合并报告），确保 AI 报告不再孤儿
+        comparison_id = self.storage.save_comparison(
+            project_a=state.get("project_a"),
+            project_b=state.get("project_b"),
+            version_a=metadata_a.get("version_id"),
+            version_b=metadata_b.get("version_id"),
+            compare_md=merged_md,
+            compare_html=merged_html,
+            dimensions=selected_dimensions,
+        )
+        comparison_dir = str(self.storage.data_dir / "comparisons" / comparison_id)
+        comparison_result["comparison_id"] = comparison_id
 
         return {
             **cicd_result,
             "comparison_result": comparison_result,
+            "comparison_dir": comparison_dir,
         }
+
+    def _merge_html(self, primary_html: str, secondary_html: str) -> str:
+        """把 secondary_html 的 body 内容追加到 primary_html 的 body 末尾，产出单一 HTML 文档。
+
+        both 模式合并 CICD + AI 报告用，避免两份完整 HTML 拼接产生双 doctype。
+        """
+        if not secondary_html:
+            return primary_html
+        if not primary_html:
+            return secondary_html
+        import re
+
+        body_match = re.search(r"<body[^>]*>(.*)</body>", secondary_html, re.DOTALL)
+        secondary_body = body_match.group(1) if body_match else secondary_html
+        sep = (
+            '<div style="border-top: 4px solid #1a1a2e; margin-top: 40px; padding-top: 20px;">'
+            '<h2 style="color: #1a1a2e; font-size: 24px;">AI 工程化对比</h2></div>'
+        )
+        if "</body>" in primary_html:
+            return primary_html.replace("</body>", sep + secondary_body + "</body>", 1)
+        return primary_html + sep + secondary_body
 
     def _load_ai_data(self, project_name: str, version_id: Optional[str] = None) -> Optional[Dict]:
         """加载 AI 分析数据"""
@@ -434,7 +558,9 @@ class CompareAgent(BaseAgent):
         except Exception:
             return None
 
-    def _load_ai_summary(self, project_name: str, version_id: Optional[str] = None) -> Optional[Dict]:
+    def _load_ai_summary(
+        self, project_name: str, version_id: Optional[str] = None
+    ) -> Optional[Dict]:
         """加载 AI analysis_summary.json"""
         try:
             version_dir = self.storage.get_version_dir(project_name, version_id)
@@ -448,7 +574,9 @@ class CompareAgent(BaseAgent):
         except Exception:
             return None
 
-    def _load_domain_mapping(self, project_name: str, version_id: Optional[str] = None) -> Optional[Dict]:
+    def _load_domain_mapping(
+        self, project_name: str, version_id: Optional[str] = None
+    ) -> Optional[Dict]:
         """加载 AI domain_mapping.json（bug#3：domains 数据源）"""
         try:
             version_dir = self.storage.get_version_dir(project_name, version_id)
@@ -514,18 +642,19 @@ class CompareAgent(BaseAgent):
                 )
             sa, sb = a.get("support_files") or [], b.get("support_files") or []
             if len(sa) != len(sb):
-                changes.append(
-                    {"field": "support_files", "count_a": len(sa), "count_b": len(sb)}
-                )
+                changes.append({"field": "support_files", "count_a": len(sa), "count_b": len(sb)})
             if changes:
                 changed.append({"name": name, "changes": changes})
         return changed
 
     def _build_ai_dimensions(
         self,
-        summary_a: Dict, summary_b: Dict,
-        ai_data_a: Dict, ai_data_b: Dict,
-        sf_a: Dict, sf_b: Dict,
+        summary_a: Dict,
+        summary_b: Dict,
+        ai_data_a: Dict,
+        ai_data_b: Dict,
+        sf_a: Dict,
+        sf_b: Dict,
     ) -> List[DimensionResult]:
         """构建 AI 维度体系：5 评分维度（消费 scores，0-10）+ 1 结构健康度维度。"""
         scores_a = summary_a.get("scores", {}) or {}
@@ -581,9 +710,11 @@ class CompareAgent(BaseAgent):
 
     def _generate_ai_recommendations(
         self,
-        summary_a: Dict, summary_b: Dict,
+        summary_a: Dict,
+        summary_b: Dict,
         dimension_results: List[DimensionResult],
-        project_a: str, project_b: str,
+        project_a: str,
+        project_b: str,
     ) -> List[str]:
         """改进建议：消费两边 analysis_summary.recommendations + 结构指标差距规则补充。"""
         recs: List[str] = []
@@ -627,10 +758,15 @@ class CompareAgent(BaseAgent):
 
     def _generate_ai_summary(
         self,
-        project_a: str, project_b: str,
-        items_a: Dict, items_b: Dict,
-        added_items: set, removed_items: set, common_items: set,
-        domains_a: set, domains_b: set,
+        project_a: str,
+        project_b: str,
+        items_a: Dict,
+        items_b: Dict,
+        added_items: set,
+        removed_items: set,
+        common_items: set,
+        domains_a: set,
+        domains_b: set,
         dimension_results: List[DimensionResult],
     ) -> str:
         """生成 AI 对比总结（规则，不依赖 LLM）。"""
@@ -687,7 +823,9 @@ class CompareAgent(BaseAgent):
             }
             for k, v in scores.items():
                 if isinstance(v, dict):
-                    lines.append(f"- {dim_names.get(k, k)}: {v.get('score', '?')}/10 — {v.get('rationale', '')}")
+                    lines.append(
+                        f"- {dim_names.get(k, k)}: {v.get('score', '?')}/10 — {v.get('rationale', '')}"
+                    )
             return "\n".join(lines) or "（无评分数据）"
 
         def _fmt_list(items: list, key: str = "title") -> str:
@@ -699,10 +837,10 @@ class CompareAgent(BaseAgent):
 {_fmt_scores(summary_a)}
 
 ### 优势
-{_fmt_list(summary_a.get('strengths', []))}
+{_fmt_list(summary_a.get("strengths", []))}
 
 ### 不足
-{_fmt_list(summary_a.get('weaknesses', []))}
+{_fmt_list(summary_a.get("weaknesses", []))}
 
 ---
 
@@ -712,10 +850,10 @@ class CompareAgent(BaseAgent):
 {_fmt_scores(summary_b)}
 
 ### 优势
-{_fmt_list(summary_b.get('strengths', []))}
+{_fmt_list(summary_b.get("strengths", []))}
 
 ### 不足
-{_fmt_list(summary_b.get('weaknesses', []))}
+{_fmt_list(summary_b.get("weaknesses", []))}
 
 ---
 
@@ -727,13 +865,17 @@ class CompareAgent(BaseAgent):
 
 请用结构化的 Markdown 格式回答，用中文。"""
 
-        system_prompt = "你是一个 AI 工程化架构专家，擅长分析项目的 AI Agent/Skill 配置质量和工程化成熟度。"
+        system_prompt = (
+            "你是一个 AI 工程化架构专家，擅长分析项目的 AI Agent/Skill 配置质量和工程化成熟度。"
+        )
         try:
             return self.llm.chat(prompt, system_prompt)
         except Exception:
             return ""
 
-    def _generate_ai_compare_md(self, comparison_result: Dict, items_a: Dict, items_b: Dict, semantic_diff: str = "") -> str:
+    def _generate_ai_compare_md(
+        self, comparison_result: Dict, items_a: Dict, items_b: Dict, semantic_diff: str = ""
+    ) -> str:
         """生成 AI 对比的 Markdown 报告（含评分维度表 + 结构健康度表 + 配置差异）"""
         project_a = comparison_result["project_a"]
         project_b = comparison_result["project_b"]
@@ -773,7 +915,9 @@ class CompareAgent(BaseAgent):
             sa = d.get("score_a")
             sb = d.get("score_b")
             winner = d.get("winner", "N/A")
-            winner_text = {"A": project_a, "B": project_b, "tie": "平手", "N/A": "N/A"}.get(winner, "N/A")
+            winner_text = {"A": project_a, "B": project_b, "tie": "平手", "N/A": "N/A"}.get(
+                winner, "N/A"
+            )
             sa_str = f"{sa}/10" if sa is not None else "N/A"
             sb_str = f"{sb}/10" if sb is not None else "N/A"
             lines.append(f"| {d.get('name')} | {sa_str} | {sb_str} | {winner_text} |")
@@ -793,7 +937,9 @@ class CompareAgent(BaseAgent):
                 va_str = f"{va}{m.get('unit', '')}" if va is not None else "N/A"
                 vb_str = f"{vb}{m.get('unit', '')}" if vb is not None else "N/A"
                 winner = m.get("winner", "N/A")
-                winner_text = {"A": project_a, "B": project_b, "tie": "平手", "N/A": "N/A"}.get(winner, "N/A")
+                winner_text = {"A": project_a, "B": project_b, "tie": "平手", "N/A": "N/A"}.get(
+                    winner, "N/A"
+                )
                 lines.append(f"| {m.get('name')} | {va_str} | {vb_str} | {winner_text} |")
 
         # 配置差异（同名 item 字段级）
@@ -1049,7 +1195,9 @@ class CompareAgent(BaseAgent):
             result = self.llm.chat(prompt, system_prompt)
             recs = json.loads(result)
             if isinstance(recs, list):
-                return [f"{r.get('project', 'N/A')}: {r.get('recommendation', '')}" for r in recs[:6]]
+                return [
+                    f"{r.get('project', 'N/A')}: {r.get('recommendation', '')}" for r in recs[:6]
+                ]
         except Exception:
             pass
 
@@ -1068,7 +1216,7 @@ class CompareAgent(BaseAgent):
         return self._calculate_dimension_score_with_llm(
             project_a, project_b, dimension_key, metrics_a or {}, metrics_b or {}
         )
-    
+
     def _calculate_dimension_score_with_llm(
         self,
         project_a: str,
@@ -1078,14 +1226,14 @@ class CompareAgent(BaseAgent):
         metrics_b: dict,
     ) -> dict:
         """使用 LLM 判定维度得分"""
-        
+
         dimension_names = {
             "complexity": "架构复杂度",
             "best_practices": "最佳实践",
             "maintainability": "可维护性",
         }
         dimension_name = dimension_names.get(dimension_key, dimension_key)
-        
+
         prompt = f"""你是一个 CI/CD 架构专家，请评估两个项目在"{dimension_name}"维度的得分。
 
 ## 项目 A: {project_a}
@@ -1110,11 +1258,12 @@ class CompareAgent(BaseAgent):
 只输出 JSON，不要其他内容：
 {{"score_a": <0-100>, "score_b": <0-100>, "reasoning": "<评分理由>"}}
 """
-        
+
         try:
             response = self.llm.chat(prompt)
-            
+
             import re
+
             json_match = re.search(r'\{[^{}]*"score_a"[^{}]*\}', response, re.DOTALL)
             if json_match:
                 result = json.loads(json_match.group())
@@ -1124,10 +1273,10 @@ class CompareAgent(BaseAgent):
                 }
         except Exception as e:
             print(f"  [WARN] LLM 评分失败: {e}，使用规则计算")
-        
+
         # 回退
         return {"A": 50.0, "B": 50.0}
-    
+
     def _generate_summary(
         self,
         project_a: str,
@@ -1213,13 +1362,13 @@ class CompareAgent(BaseAgent):
         """将 Markdown 转换为 HTML"""
         if not md_text:
             return ""
-        
+
         if not HAS_MARKDOWN:
             return f"<pre style='white-space: pre-wrap;'>{md_text}</pre>"
-        
+
         try:
             md = MarkdownIt()
-            md.enable('table')  # 启用表格支持
+            md.enable("table")  # 启用表格支持
             html = md.render(md_text)
             return html
         except Exception as e:
@@ -1308,8 +1457,8 @@ class CompareAgent(BaseAgent):
                         </tbody>
                     </table>
                     <div class="score-bar">
-                        <div class="score-a" style="width: {_score_pct(dim.score_a)}%">{dim.score_a if dim.score_a is not None else 'N/A'}</div>
-                        <div class="score-b" style="width: {_score_pct(dim.score_b)}%">{dim.score_b if dim.score_b is not None else 'N/A'}</div>
+                        <div class="score-a" style="width: {_score_pct(dim.score_a)}%">{dim.score_a if dim.score_a is not None else "N/A"}</div>
+                        <div class="score-b" style="width: {_score_pct(dim.score_b)}%">{dim.score_b if dim.score_b is not None else "N/A"}</div>
                     </div>
                 </div>"""
 
@@ -1353,12 +1502,18 @@ class CompareAgent(BaseAgent):
                     if field == "type":
                         change_texts.append(f"type: {ch.get('a')} → {ch.get('b')}")
                     elif field == "tools":
-                        change_texts.append(f"tools +{ch.get('added', [])} -{ch.get('removed', [])}")
+                        change_texts.append(
+                            f"tools +{ch.get('added', [])} -{ch.get('removed', [])}"
+                        )
                     elif field in ("description", "content"):
                         change_texts.append(f"{field}: {ch.get('len_a')}→{ch.get('len_b')}")
                     elif field == "support_files":
-                        change_texts.append(f"support_files: {ch.get('count_a')}→{ch.get('count_b')}")
-                diff_rows += f"<tr><td>{c.get('name')}</td><td>{'<br>'.join(change_texts) or '-'}</td></tr>"
+                        change_texts.append(
+                            f"support_files: {ch.get('count_a')}→{ch.get('count_b')}"
+                        )
+                diff_rows += (
+                    f"<tr><td>{c.get('name')}</td><td>{'<br>'.join(change_texts) or '-'}</td></tr>"
+                )
             config_diff_section = f"""
         <div class="card">
             <div class="card-header"><h2>配置差异（共有 Items）</h2></div>
@@ -1469,18 +1624,20 @@ class CompareAgent(BaseAgent):
 </body>
 </html>"""
 
-    def _generate_compare_markdown(self, result: ComparisonResult, data_a: dict, data_b: dict, dimension_results: list) -> str:
+    def _generate_compare_markdown(
+        self, result: ComparisonResult, data_a: dict, data_b: dict, dimension_results: list
+    ) -> str:
         md = f"""# CI/CD 架构对比报告
 
 ## 项目信息
 
 | 项目 | 名称 | 版本 | 分析时间 |
 |------|------|------|----------|
-| A | {result.project_a} | {data_a.get('metadata', {}).get('version_id', 'N/A')} | {data_a.get('metadata', {}).get('analyzed_at', 'N/A')[:10]} |
-| B | {result.project_b} | {data_b.get('metadata', {}).get('version_id', 'N/A')} | {data_b.get('metadata', {}).get('analyzed_at', 'N/A')[:10]} |
+| A | {result.project_a} | {data_a.get("metadata", {}).get("version_id", "N/A")} | {data_a.get("metadata", {}).get("analyzed_at", "N/A")[:10]} |
+| B | {result.project_b} | {data_b.get("metadata", {}).get("version_id", "N/A")} | {data_b.get("metadata", {}).get("analyzed_at", "N/A")[:10]} |
 
 """
-        
+
         # 添加架构分析（如果有）
         if result.semantic_diff:
             md += f"""## 架构分析
@@ -1488,7 +1645,7 @@ class CompareAgent(BaseAgent):
 {result.semantic_diff}
 
 """
-        
+
         md += f"""## 对比总结
 
 {result.summary}
@@ -1503,7 +1660,12 @@ class CompareAgent(BaseAgent):
             for m in dim.metrics:
                 val_a = f"{m.value_a}{m.unit}" if m.value_a is not None else "N/A"
                 val_b = f"{m.value_b}{m.unit}" if m.value_b is not None else "N/A"
-                winner = {"A": result.project_a, "B": result.project_b, "tie": "平手", "N/A": "N/A"}.get(m.winner, "N/A")
+                winner = {
+                    "A": result.project_a,
+                    "B": result.project_b,
+                    "tie": "平手",
+                    "N/A": "N/A",
+                }.get(m.winner, "N/A")
                 md += f"| {m.name} | {val_a} | {val_b} | {winner} |\n"
             md += f"\n**维度得分**: {result.project_a}={dim.score_a}分, {result.project_b}={dim.score_b}分\n\n"
 
@@ -1514,19 +1676,21 @@ class CompareAgent(BaseAgent):
 
         return md
 
-    def _generate_compare_html(self, result: ComparisonResult, data_a: dict, data_b: dict, dimension_results: list) -> str:
+    def _generate_compare_html(
+        self, result: ComparisonResult, data_a: dict, data_b: dict, dimension_results: list
+    ) -> str:
         project_info_rows = f"""
             <tr>
                 <td><strong>A</strong></td>
                 <td>{result.project_a}</td>
-                <td>{data_a.get('metadata', {}).get('version_id', 'N/A')}</td>
-                <td>{data_a.get('metadata', {}).get('analyzed_at', 'N/A')[:10]}</td>
+                <td>{data_a.get("metadata", {}).get("version_id", "N/A")}</td>
+                <td>{data_a.get("metadata", {}).get("analyzed_at", "N/A")[:10]}</td>
             </tr>
             <tr>
                 <td><strong>B</strong></td>
                 <td>{result.project_b}</td>
-                <td>{data_b.get('metadata', {}).get('version_id', 'N/A')}</td>
-                <td>{data_b.get('metadata', {}).get('analyzed_at', 'N/A')[:10]}</td>
+                <td>{data_b.get("metadata", {}).get("version_id", "N/A")}</td>
+                <td>{data_b.get("metadata", {}).get("analyzed_at", "N/A")[:10]}</td>
             </tr>
         """
 
@@ -1536,8 +1700,12 @@ class CompareAgent(BaseAgent):
             for m in dim.metrics:
                 val_a = f"{m.value_a}{m.unit}" if m.value_a is not None else "N/A"
                 val_b = f"{m.value_b}{m.unit}" if m.value_b is not None else "N/A"
-                winner_class = {"A": "winner-a", "B": "winner-b", "tie": "winner-tie"}.get(m.winner, "")
-                winner_text = {"A": result.project_a, "B": result.project_b, "tie": "平手"}.get(m.winner, "-")
+                winner_class = {"A": "winner-a", "B": "winner-b", "tie": "winner-tie"}.get(
+                    m.winner, ""
+                )
+                winner_text = {"A": result.project_a, "B": result.project_b, "tie": "平手"}.get(
+                    m.winner, "-"
+                )
                 metrics_rows += f"""
                     <tr class="{winner_class}">
                         <td>{m.name}</td>
@@ -1548,7 +1716,9 @@ class CompareAgent(BaseAgent):
                 """
 
             dim_winner_class = {"A": "card-a", "B": "card-b", "tie": "card-tie"}.get(dim.winner, "")
-            dim_winner_text = {"A": result.project_a, "B": result.project_b, "tie": "平手"}.get(dim.winner, "")
+            dim_winner_text = {"A": result.project_a, "B": result.project_b, "tie": "平手"}.get(
+                dim.winner, ""
+            )
 
             dimension_cards += f"""
                 <div class="dimension-card {dim_winner_class}">
@@ -1581,7 +1751,7 @@ class CompareAgent(BaseAgent):
             recommendations_list = ""
             for i, rec in enumerate(result.recommendations, 1):
                 recommendations_list += f"<li>{rec}</li>"
-            
+
             recommendations_section = f"""
         <div class="card recommendations">
             <h3>改进建议</h3>
@@ -1590,7 +1760,7 @@ class CompareAgent(BaseAgent):
             </ul>
         </div>
 """
-        
+
         semantic_diff_section = ""
         if result.semantic_diff:
             semantic_diff_html = self._markdown_to_html(result.semantic_diff)
@@ -1604,7 +1774,7 @@ class CompareAgent(BaseAgent):
             </div>
         </div>
 """
-        
+
         summary_section = ""
         if result.summary:
             summary_html = self._markdown_to_html(result.summary)

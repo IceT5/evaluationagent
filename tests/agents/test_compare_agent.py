@@ -7,7 +7,7 @@
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 
 # ---------------------------------------------------------------------------
@@ -473,3 +473,133 @@ class TestCICDWinnerTieHTML:
         assert "平手" in html
         assert "card-tie" in html
         assert "width: 50.0%" in html
+
+
+# ---------------------------------------------------------------------------
+# bug#1：_run_cicd_compare LLM 分支 version_a/version_b NameError 回归
+# (spec compare-cli-fixes §2.1)
+# ---------------------------------------------------------------------------
+class TestCicdCompareLlmPathNameError:
+    def test_cicd_compare_llm_path_no_nameerror(self, tmp_path):
+        """配 LLM（mock）跑 cicd 对比：version_a/version_b 不再 NameError，
+        LLM 分支正常返回 semantic_diff（非 None）。"""
+        from evaluator.agents.compare_agent import CompareAgent
+
+        storage = MagicMock()
+        storage.get_version_dir = MagicMock(return_value=tmp_path)
+
+        # mock LLM：让 HAS_LLM 分支走通，_analyze_semantic_diff 返回非空
+        llm = MagicMock()
+        with patch("evaluator.agents.compare_agent.HAS_LLM", True):
+            agent = CompareAgent(storage_manager=storage, llm=llm)
+            agent._analyze_semantic_diff = MagicMock(return_value="SEMANTIC_DIFF_OK")
+            agent._generate_summary_with_llm = MagicMock(return_value="SUMMARY_OK")
+            agent._generate_recommendations_with_llm = MagicMock(return_value=[])
+
+            state = {
+                "project_a": "pA",
+                "project_b": "pB",
+                "version_a": "v1_20260701_120000",
+                "version_b": "v1_20260701_120000",
+                "dimensions": None,
+                "llm_config": {"api_key": "k"},
+            }
+            # 提供非空 ci_data，否则 _run_cicd_compare 会以"数据不完整"提前返回
+            data_a = {"ci_data": {"workflows": {"w1": {"jobs": {"j1": {}}}}}}
+            data_b = {"ci_data": {"workflows": {"w1": {"jobs": {"j1": {}}}}}}
+            meta_a = {"version_id": "v1_20260701_120000", "analyzed_at": "2026-07-02"}
+            meta_b = {"version_id": "v1_20260701_120000", "analyzed_at": "2026-07-02"}
+
+            result = agent._run_cicd_compare(
+                state,
+                data_a,
+                data_b,
+                meta_a,
+                meta_b,
+                ["complexity", "best_practices", "maintainability"],
+            )
+
+        cr = result.get("comparison_result")
+        assert cr is not None
+        # 不再因 NameError 降级 → semantic_diff 有值
+        assert cr.get("semantic_diff") == "SEMANTIC_DIFF_OK"
+        assert cr.get("summary") == "SUMMARY_OK"
+
+
+# ---------------------------------------------------------------------------
+# review blocker 回归：both 模式单次 save（避免 CICD/AI 各落一份致 AI 报告孤儿）
+# (spec compare-cli-fixes 收尾；code-reviewer blocker 修复)
+# ---------------------------------------------------------------------------
+class TestBothCompareSingleSave:
+    def test_both_compare_single_save(self, tmp_path):
+        """both 模式只 save_comparison 一次，合并 md 含 CICD + AI 两段，ai_diff 仍透传。"""
+        from evaluator.agents.compare_agent import CompareAgent
+
+        storage = FakeStorage(tmp_path)
+        save_calls = []
+        orig_save = storage.save_comparison
+
+        def counting_save(*args, **kwargs):
+            save_calls.append(kwargs.get("compare_md", ""))
+            return orig_save(*args, **kwargs)
+
+        storage.save_comparison = counting_save
+
+        for name in ("projA", "projB"):
+            _write_ai_project(
+                tmp_path,
+                name,
+                "v1",
+                ai_data=_sample_ai_data(
+                    items=[
+                        {
+                            "name": "s1",
+                            "type": "skill",
+                            "tools": [],
+                            "description": "",
+                            "content": "",
+                            "support_files": [],
+                        }
+                    ],
+                    pairs=[],
+                ),
+                analysis_summary=_sample_summary(),
+                domain_mapping={"domains": []},
+            )
+            vdir = tmp_path / "projects" / name / "v1"
+            (vdir / "cicd").mkdir(exist_ok=True)
+            (vdir / "cicd" / "ci_data.json").write_text(
+                json.dumps({"workflows": {}, "actions": [], "scripts": []}), encoding="utf-8"
+            )
+        orig_load = storage.load_project
+
+        def patched_load(project_name, version=None):
+            data = orig_load(project_name, version)
+            data["ci_data"] = {"workflows": {}, "actions": [], "scripts": []}
+            return data
+
+        storage.load_project = patched_load
+
+        agent = CompareAgent(storage_manager=storage, llm=None)
+        state = {
+            "project_a": "projA",
+            "project_b": "projB",
+            "version_a": "v1",
+            "version_b": "v1",
+            "analysis_type": "both",
+            "errors": [],
+            "dimensions": ["complexity", "best_practices", "maintainability"],
+        }
+        result = agent.safe_run(state)
+        cr = result["comparison_result"]
+
+        # review blocker 核心：both 只 save 一次（原为两次 → AI 报告孤儿）
+        assert len(save_calls) == 1, f"both 应只 save 一次，实际 {len(save_calls)}"
+        # comparison_dir 唯一且非空
+        assert result.get("comparison_dir")
+        # ai_diff 仍透传（不回归阻塞#1）
+        assert "ai_diff" in cr and "ai_dimensions" in cr["ai_diff"]
+        # 合并报告含 CICD 段 + AI 段
+        merged_md = save_calls[0]
+        assert "CI/CD 架构对比报告" in merged_md
+        assert "AI 工程化对比报告" in merged_md

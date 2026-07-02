@@ -13,6 +13,12 @@
 
 ---
 
+## both 模式组合时各子路径各自落盘，产生报告孤儿
+- **症状**：`/compare A B --type both` 跑完，`comparison_dir` 指向 CICD 的对比目录，但 AI 的 `compare.html/md` 找不到、终端也不链接。
+- **根因**：组合型逻辑（`_run_both_compare`）先后调用 `_run_cicd_compare` + `_run_ai_compare`，两者各自 `storage.save_comparison(...)` → 各生成独立 `comparison_id` 与 `comparisons/<id>/` 目录。返回的 `comparison_dir` 继承自 CICD 结果（`**cicd_result`），AI 那份落盘在另一个 id 下，永不展示、不链接。违反单一真相源 / 单一报告产物精神。
+- **修法/教训**：组合路径不要让被组合的子路径各自落盘。应合并成一个 `comparison_result` 后**只 `save_comparison` 一次**（或把 save 逻辑抽成内部方法由组合者复用单一 id）。新写组合分支时先问：每个子路径会不会各自写盘？组合返回的 id/dir 是否覆盖了所有产物？
+- **ref**：`compare_agent.py` `_run_both_compare` / `_run_cicd_compare`(`:268`) / `_run_ai_compare`(`:406`)；review `docs/reviews/compare-cli-fixes.md` blocker
+
 ## 从 merged_response 反向提取结构化事实
 - **症状**：报告/重试/路由逻辑基于错误事实，难复现，偶发。
 - **根因**：从展示用的 `merged_response` 反向提取结构化事实，而非消费真相源 `*_assembled_data`。
