@@ -310,7 +310,7 @@ class MyAgent(BaseAgent):
 | ReviewerAgent | analysis | CICD + AI 双重检查 | project_path（cicd_*/ai_* 可选） | review_result, review_issues, corrected_report, cicd_review_result, ai_review_result |
 | ReportFixAgent | analysis | 幻觉修复（= ReportFixApplyAgent 别名） | review_issues, cicd_report_md, ci_data, architecture_json | corrected_report, architecture_json, fix_result, fix_attempt_count |
 | ReportFixApplyAgent | analysis | 自动执行幻觉修复（apply 阶段） | 同上 | 同上 |
-| CompareAgent | analysis | 对比两个项目 | project_a, project_b | comparison_result, comparison_dir |
+| CompareAgent | analysis | 对比两个项目（CICD / AI / both 三模式，AI 侧对齐 CICD：评分维度 + 结构健康度 + 配置差异 + 改进建议 + HTML） | project_a, project_b, version_a/b, dimensions, analysis_type(cicd\|ai\|both) | comparison_result（含 dimensions/changed_items/added_domains/removed_domains/semantic_diff/recommendations/analysis_type/ai_diff），comparison_dir |
 | ReporterAgent | output | 渲染 CICD + AI 为 HTML | project_name, review_result（cicd_*/ai_* 可选） | html_report, report_path |
 | StorageAgent | intelligence | 相似项目检索、趋势 | project_name, ci_data, storage_dir | similar_projects, comparison_suggestions, project_trends |
 | RecommendationAgent | intelligence | 改进建议 | cicd_analysis, architecture_json | recommendations, quick_wins |
@@ -415,7 +415,7 @@ IntentParserAgent → OrchestratorAgent ──(route_intent)──┐
 | 处理器输出 | list_result / info_result / delete_result / help_result / insights_result / recommend_result / similar_result / analyzers_result / version_result / clear_result / quit_result |
 | 控制流 / 触发 | should_download, current_step, orchestrator_decision, run_cicd, run_ai, analysis_type, overall_status |
 | 重试 | retry_count, retry_mode, retry_issues, max_retries, cicd_retry_mode/issues/count, cicd_existing_report, cicd_reviewer_retry_count, ai_retry_count, ai_reviewer_retry_count, review_retry_count |
-| 对比 | project_a/b, version_a/b, dimensions, comparison_result, comparison_dir |
+| 对比 | project_a/b, version_a/b, dimensions, comparison_result（CICD dimensions / AI 评分维度+结构健康度 / changed_items / added_domains / removed_domains / recommendations / semantic_diff / analysis_type / ai_diff 嵌套字段，对应 `ComparisonResult` dataclass），comparison_dir |
 | LLM | llm, llm_config |
 | 控制流 reducer | **errors(merge_errors)**, **warnings(merge_warnings)**, **completed_steps(merge_steps)** |
 

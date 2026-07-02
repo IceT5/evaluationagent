@@ -1,5 +1,30 @@
 # Changelog - 更新日志
 
+## 2026-07-02 — AI 工程化对比对齐 CICD（/compare --type ai/both 补全）
+
+> spec `docs/specs/ai-compare-align-cicd.md`，走完整 feature-pipeline（design-reviewer 评审 + verify 四层 + code-reviewer review pass）。
+
+### 🎯 改动
+- `CompareAgent._run_ai_compare` 由"仅集合 diff"升级为对齐 CICD 的完整对比：
+  - **评分维度**（`AI_SCORE_DIMENSIONS`，5 维）：消费 `analysis_summary.scores`（0-10 制，不经 LLM 重判），生成 `DimensionResult` + 胜出判定
+  - **结构健康度维度**（`AI_STRUCTURE_DIMENSION`，3 指标）：新增 `DimensionCalculator.calculate_ai_metrics`（复用度 / 关系密度 / 循环依赖数，有除零防护，循环数消费现成 `structural_features.cycles`）
+  - **配置差异** `_diff_items`：同名 item 字段级 diff（type / tools / description / content / support_files）
+  - **改进建议**：消费两边 `analysis_summary.recommendations` + 结构指标差距规则补充
+  - **总结**：评分维度胜负统计，规则生成（不依赖 LLM）
+  - **HTML**：新增独立 `_generate_ai_compare_html`（复用 CICD CSS/卡片结构，0-10 分制做 `score*10` 宽度换算），不动 CICD 的 `_generate_compare_html`（零回归）
+- **bug 修复**：domains 数据源由 `ai_data.domains`（不存在）修正为 `ai/domain_mapping.json`；`_run_both_compare` 透传 AI 全套结构化字段（changed_items / dimensions / ai_summary / ai_recommendations / ai_semantic_diff）进 `comparison_result.ai_diff`
+- `core/compare.py`：AI/both 模式不强转 AI 结果进 CICD 语义的 `dimensions`；评分维度走 `ai_dimensions`，配置差异走 `changed_items` / `ai_diff`
+- `core/types.py` `ComparisonResult`：新增 `analysis_type` / `ai_dimensions` / `ai_diff` / `changed_items` 字段（含 `to_dict`），CICD 模式下为 None
+
+### 🧪 验证
+- L2 单测：`tests/agents/test_compare_agent.py` 11/11 通过（CICD / AI / both 三模式 + 配置差异 + 维度 + HTML）
+- L1 静态：本次 diff 未新增 lint（ruff 告警均为 HEAD 已存在）
+- 独立 review：`docs/reviews/ai-compare-align-cicd.md` verdict pass
+
+### ⚠️ 行为变化
+- `/compare --type ai` 输出由纯文本摘要变为完整 MD + HTML 报告（评分维度表 + 结构健康度表 + 配置差异 + 改进建议）
+- `ComparisonResult` 新增 4 个可选字段，向后兼容（CICD 模式为 None / 默认值）
+
 ## 2026-07-01 — LLM 工程化健壮性（tiktoken 精确计数 + 429 限流处理）
 
 > harness 改进候选完整组 #2/#3（见 `docs/harness-improvement-candidates.md`），走完整 feature-pipeline（design-reviewer 评审 + verify 四层 + code-reviewer review）。

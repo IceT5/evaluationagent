@@ -44,6 +44,11 @@ class ComparisonResult:
     summary: str = ""
     recommendations: List[str] = field(default_factory=list)
     duration_seconds: float = 0.0
+    # AI 对比专属字段（analysis_type=ai/both 时填充，CICD 时为 None）
+    analysis_type: Optional[str] = None
+    ai_dimensions: Optional[List[Dict[str, Any]]] = None
+    ai_diff: Optional[Dict[str, Any]] = None
+    changed_items: Optional[List[Dict[str, Any]]] = None
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +63,10 @@ class ComparisonResult:
             "summary": self.summary,
             "recommendations": self.recommendations,
             "duration_seconds": self.duration_seconds,
+            "analysis_type": self.analysis_type,
+            "ai_dimensions": self.ai_dimensions,
+            "ai_diff": self.ai_diff,
+            "changed_items": self.changed_items,
         }
 
 

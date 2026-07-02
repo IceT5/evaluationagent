@@ -4,6 +4,26 @@ from dataclasses import dataclass
 from typing import Optional
 
 
+# AI 评分维度：每个维度对应 analysis_summary.scores 中的一个 0-10 分指标
+# value 即该维 score（higher_is_better=True）。不经 LLM 判分，直接消费现成分数。
+AI_SCORE_DIMENSIONS = {
+    "architecture_design": {"name": "架构设计"},
+    "modularity": {"name": "模块化"},
+    "documentation": {"name": "文档覆盖度"},
+    "reusability": {"name": "复用性"},
+    "maintainability": {"name": "可维护性"},
+}
+
+# AI 结构指标维度：单维度含 3 指标，由 calculate_ai_metrics 计算
+AI_STRUCTURE_DIMENSION = {
+    "name": "结构健康度",
+    "metrics": {
+        "reuse_ratio": {"name": "Skill 复用度", "unit": "%", "higher_is_better": True},
+        "relationship_density": {"name": "调用关系密度", "unit": "条/项", "higher_is_better": True},
+        "cycle_count": {"name": "循环依赖数", "unit": "个", "higher_is_better": False},
+    },
+}
+
 COMPARE_DIMENSIONS = {
     "complexity": {
         "name": "架构复杂度",
@@ -71,16 +91,16 @@ class MetricResult:
 class DimensionResult:
     name: str
     metrics: list[MetricResult]
-    score_a: float
-    score_b: float
-    
+    score_a: Optional[float]
+    score_b: Optional[float]
+
     @property
     def winner(self) -> str:
-        if self.score_a > self.score_b:
-            return "A"
-        elif self.score_b > self.score_a:
-            return "B"
+        if self.score_a is None or self.score_b is None:
+            return "N/A"
+        if self.score_a == self.score_b:
             return "tie"
+        return "A" if self.score_a > self.score_b else "B"
 
 
 class DimensionCalculator:
@@ -247,4 +267,27 @@ class DimensionCalculator:
             "complexity": self.calculate_complexity(ci_data),
             "best_practices": self.calculate_best_practices(ci_data),
             "maintainability": self.calculate_maintainability(ci_data),
+        }
+
+    @staticmethod
+    def calculate_ai_metrics(ai_data: dict, structural_features: dict) -> dict:
+        """计算 AI 结构健康度指标。
+
+        复用度 = 被调用的 item 数 / item 总数（被调用 item 出现在 relationships.all_pairs[].to）。
+        关系密度 = 总调用关系数 / item 总数。
+        循环依赖数 = structural_features.cycles 长度（消费现成结果，不自算环检测）。
+        item 总数为 0 时所有指标归 0，避免除零。
+        """
+        items = ai_data.get("items", [])
+        item_count = len(items)
+        all_pairs = ai_data.get("relationships", {}).get("all_pairs", [])
+        called_names = {p.get("to") for p in all_pairs if p.get("to")}
+        reuse_ratio = (len(called_names) / item_count * 100) if item_count > 0 else 0
+        total_rel = structural_features.get("total_relationships", len(all_pairs))
+        relationship_density = round(total_rel / item_count, 2) if item_count > 0 else 0
+        cycle_count = len(structural_features.get("cycles", []))
+        return {
+            "reuse_ratio": round(reuse_ratio, 1),
+            "relationship_density": relationship_density,
+            "cycle_count": cycle_count,
         }

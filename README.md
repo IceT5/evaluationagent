@@ -285,10 +285,16 @@ python -m evaluator.cli.app
 
 #### /compare - 对比项目
 
-对比两个已保存项目的 CI/CD 架构。
+对比两个已保存项目的架构，支持三种模式（`--type`，默认 `cicd`）：
+
+- `cicd`：CI/CD 架构对比（复杂度 / 最佳实践 / 可维护性 三维度 + 结构化指标）
+- `ai`：AI 工程化对比（评分维度 0-10 制 + 结构健康度 + 配置差异 + 改进建议）
+- `both`：CICD + AI 双引擎对比（AI 侧结果挂 `comparison_result.ai_diff`）
 
 ```bash
-/compare project-a project-b
+/compare project-a project-b                 # 默认 cicd
+/compare project-a project-b --type ai
+/compare project-a project-b --type both
 ```
 
 #### /list - 列出项目
