@@ -1,0 +1,2 @@
+# 此目录存放独立 review 报告：docs/reviews/<spec_id>.md
+# 由 implement-verify-review workflow 的 code-reviewer 步落盘；commit 产出契约门检查此目录。

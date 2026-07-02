@@ -1,5 +1,30 @@
 # Changelog - 更新日志
 
+## 2026-07-02 — LangSmith trace 大体积上传导致 zstd OOM 进程崩溃修复
+
+> spec `docs/specs/fix-langsmith-trace-oom.md`，bugfix，scope `src/evaluator/llm/tracing.py`（高风险 `llm/`）+ `.env.example`。独立 review verdict=issues（非阻塞，仅记录 lru_cache 导入顺序脆弱性与 docstring 论述精度建议）。
+
+### 🎯 改动
+- **根因**：大体量项目（pytorch：142 工作流 / 12217 entities / 4 路并发）+ 大 tool 返回值（`read_script_raw` 96KB 等）全序列化进 LangSmith run 的 inputs/outputs → 单批 trace body 达 2.6MB → eu 节点上传写超时 → SDK 后台 buffer 堆积 → zstd 压缩大 buffer OOM → 无 traceback 进程崩溃。
+- **修复**：`src/evaluator/llm/tracing.py` 新增 `_apply_default_hide_io()`，模块 import 时（早于全局 cached client 首次创建）设 `LANGSMITH_HIDE_INPUTS/HIDE_OUTPUTS=true`，让 LangChain tracer 的全局 cached client 默认 hide io，trace 仅保留结构 + metadata，根治 buffer 堆积 OOM。
+- **开关复用（代码复用优先）**：复用既有 `EVAL_TRACE_DEBUG`（原控制 base_agent run metadata 详细度），语义扩展为"详细 trace 总开关"——关：metadata 精简 + io hidden；开：metadata 详细 + io 可见。不引入新开关。
+- **尊重用户显式配置**：用户已在环境显式设 `LANGSMITH_HIDE_INPUTS/OUTPUTS` 时不覆盖。
+- `.env.example`：LangSmith 段补 hide 说明 + `EVAL_TRACE_DEBUG` 与 trace 体积关系 + 大体量项目 OOM 风险提示。
+
+### 🧪 验证
+- L2 单测：`tests/test_tracing_hide_io.py` 4 passed（默认设值 / EVAL_TRACE_DEBUG 跳过 / 尊重显式值 / 幂等）
+- L1 静态：ruff 全过
+- 端到端实证（真环境 langsmith 0.7.17）：开 tracing + dummy key，import 后触发全局 tracer client 构建，实测 `_hide_inputs=True` / `_hide_outputs=True`，修复在真实运行路径生效
+- 独立 review：`docs/reviews/fix-langsmith-trace-oom.md` verdict=issues（非阻塞）
+
+### ⚠️ 不影响
+- base_agent metadata（19 字段可观测性保留，默认只 hide io 不 hide metadata）
+- 主链路 state/retry/route、报告契约、CICD/AI 双引擎
+
+### 🟡 lru_cache 顺序脆弱性（review 指出，已加固）
+- langsmith `get_env_var` 带 `@lru_cache`：若 `HIDE_INPUTS` 在 `tracing.py` import 前被任何代码查询（缓存为 None），之后设 env 会静默失效。
+- **已采纳 review 建议加固**：`_apply_default_hide_io()` 设值后调 `langsmith.utils.get_env_var.cache_clear()`（try/except 保护），使生效条件不依赖导入顺序，消除未来新增早期 env 查询静默破坏 OOM 防护的风险；docstring 同步精化。
+
 ## 2026-07-02 — /compare CLI 实测问题修复（3 bug + 默认 both + 版本前缀匹配）
 
 > spec `docs/specs/compare-cli-fixes.md`。修 3 个活跃 bug + 体验改进。独立 review verdict=issues（1 项重要 blocker 待修：both 模式双重 `save_comparison` 导致 AI 报告孤儿，见末节）。

@@ -190,6 +190,9 @@ cp .env.example .env
 | `LANGCHAIN_TRACING_V2` | 启用 LangSmith 追踪 | false |
 | `LANGSMITH_API_KEY` | LangSmith API Key（从 https://smith.langchain.com 获取） | - |
 | `LANGSMITH_PROJECT` | LangSmith 项目名称 | eval-agent |
+| `LANGSMITH_HIDE_INPUTS` | 隐藏 run inputs（防 trace 体积过大 OOM）；由 `tracing.py` import 时自动设为 true，无需手动配；用户显式设值时尊重原值 | true |
+| `LANGSMITH_HIDE_OUTPUTS` | 隐藏 run outputs（同上）；大体量项目（工作流 >50 / entities >5000）不开 hide 有 zstd 压缩 OOM 风险 | true |
+| `EVAL_TRACE_DEBUG` | 详细 trace 总开关。关（默认）：base_agent run metadata 精简 + LangSmith run io hidden（体积最小、最稳）；开：metadata 详细 + run io 可见（完整调试）。大体量项目仅调试时短时开启 | false（关闭） |
 
 ### 配置优先级
 
@@ -255,6 +258,10 @@ USE_RICH=true
 LANGCHAIN_TRACING_V2=false
 LANGSMITH_API_KEY=your-langsmith-key
 LANGSMITH_PROJECT=eval-agent
+# 以下两项默认由 tracing.py 自动设为 true（防大体量项目 trace OOM），通常无需手动配
+# LANGSMITH_HIDE_INPUTS=true
+# LANGSMITH_HIDE_OUTPUTS=true
+# EVAL_TRACE_DEBUG=false  # 开启则同时保留详细 metadata 与 run io，仅调试用
 ```
 
 ## 使用

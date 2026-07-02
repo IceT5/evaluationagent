@@ -13,6 +13,12 @@
 
 ---
 
+## langsmith env 读取带 lru_cache，环境变量"先查后设"会静默失效
+- **症状**：`tracing.py` 的 `_apply_default_hide_io()` 已执行并设了 `LANGSMITH_HIDE_INPUTS=true`，但 `langchain_core` 全局 cached client 的 `_hide_inputs` 仍为 `False`——OOM 防护静默失效，无任何报错。
+- **根因**：`langsmith` 的 `ls_utils.get_env_var('HIDE_INPUTS')` 带 `@functools.lru_cache(maxsize=100)`。若该 key 在 `_apply_default_hide_io()` 设值**之前**被任何代码查询过（首次查询读到 None 被缓存），之后再把环境变量设为 `true` 也不会重新读，Client 的 hide 默认值永远是缓存里那份 None/False。
+- **修法/教训**：依赖"import 时设 langsmith 环境变量"的防护（如 `LANGSMITH_HIDE_INPUTS/OUTPUTS`）时，不仅要早于 Client 首次创建，更要**早于任何 `get_env_var('HIDE_INPUTS')` 查询**。当前 codebase 导入图无此提前查询（防护正常生效），但属于隐式脆弱性。未来若新增早期 langsmith env 查询（如 conftest、env printer、启动时诊断打印），必须确认其晚于 `evaluator.llm` 导入；或主动调 `langsmith.utils.get_env_var.cache_clear()` 消除对导入顺序的依赖。debug 时直接 assert `get_client()._hide_inputs is True` 验证真生效。
+- **ref**：`src/evaluator/llm/tracing.py` `_apply_default_hide_io()`；spec `docs/specs/fix-langsmith-trace-oom.md` §7；review `docs/reviews/fix-langsmith-trace-oom.md`
+
 ## both 模式组合时各子路径各自落盘，产生报告孤儿
 - **症状**：`/compare A B --type both` 跑完，`comparison_dir` 指向 CICD 的对比目录，但 AI 的 `compare.html/md` 找不到、终端也不链接。
 - **根因**：组合型逻辑（`_run_both_compare`）先后调用 `_run_cicd_compare` + `_run_ai_compare`，两者各自 `storage.save_comparison(...)` → 各生成独立 `comparison_id` 与 `comparisons/<id>/` 目录。返回的 `comparison_dir` 继承自 CICD 结果（`**cicd_result`），AI 那份落盘在另一个 id 下，永不展示、不链接。违反单一真相源 / 单一报告产物精神。
