@@ -394,7 +394,8 @@ class CommandParser:
 
     COMMANDS = {
         "analyze": r"^/analyze(?:\s+(?P<raw_args>.+))?$",
-        "compare": r"^/compare\s+(?P<project_a>[^\s]+)\s+(?P<project_b>[^\s]+)(?:\s+--version-a\s+(?P<version_a>[^\s]+))?(?:\s+--version-b\s+(?P<version_b>[^\s]+))?(?:\s+--type\s+(?P<analysis_type>cicd|ai|both))?(?:\s+--dim\s+(?P<dimensions>.+))?$",
+        # project_a/project_b 为位置参数；其余 --flag 由 _parse_compare_options 顺序无关解析
+        "compare": r"^/compare\s+(?P<project_a>[^\s]+)\s+(?P<project_b>[^\s]+)(?P<options>.*)$",
         "list": r"^/list(?:\s+--all)?$",
         "show": r"^/show(?:\s+(?P<name>.+?))?(?:\s+--version(?:\s+(?P<version>.+)))?$",
         "delete": r"^/delete(?:\s+(?P<name>.+?))?(?:\s+--version(?:\s+(?P<version>.+)))?$",
@@ -420,9 +421,46 @@ class CommandParser:
         for cmd, pattern in cls.COMMANDS.items():
             match = re.match(pattern, line, re.IGNORECASE)
             if match:
-                return cmd, match.groupdict() or {}
+                args = match.groupdict() or {}
+                # compare 的 --flag 顺序无关，统一从 options 残串解析
+                if cmd == "compare":
+                    args.update(cls._parse_compare_options(args.pop("options", "")))
+                return cmd, args
 
         return None, {}
+
+    @staticmethod
+    def _parse_compare_options(options_str: str) -> Dict[str, Any]:
+        """从 options 残串提取 --version-a/--version-b/--type/--dim，顺序无关。
+
+        token 解析，避免单一正则把可选参数顺序写死（用户可按任意顺序传 flag）。
+        """
+        result: Dict[str, Any] = {}
+        tokens = options_str.split()
+        i = 0
+        while i < len(tokens):
+            t = tokens[i]
+            if t in ("--version-a", "--version-b") and i + 1 < len(tokens):
+                key = "version_a" if t == "--version-a" else "version_b"
+                result[key] = tokens[i + 1]
+                i += 2
+            elif t == "--type" and i + 1 < len(tokens):
+                v = tokens[i + 1].lower()
+                if v in ("cicd", "ai", "both"):
+                    result["analysis_type"] = v
+                i += 2
+            elif t == "--dim" and i + 1 < len(tokens):
+                # --dim 的值取到下一个 --flag 前（维度逗号分隔，可能含空格）
+                parts = []
+                j = i + 1
+                while j < len(tokens) and not tokens[j].startswith("--"):
+                    parts.append(tokens[j])
+                    j += 1
+                result["dimensions"] = " ".join(parts)
+                i = j
+            else:
+                i += 1
+        return result
 
 
 # 已知的分析器 flag → state 字段映射（可扩展）
@@ -1025,6 +1063,7 @@ class CommandHandler:
             self.output_func(
                 "  --dim: CICD 对比维度，逗号分隔（可选；合法值: complexity,best_practices,maintainability）"
             )
+            self.output_func("  （--type / --version-a / --version-b / --dim 顺序任意）")
             self.output_func("")
             self.output_func(
                 "版本号格式: v<序号>_<时间戳>，如 v1_20260701_120000。省略则用最新版本；"

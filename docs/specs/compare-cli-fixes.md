@@ -287,3 +287,18 @@ def _get_version_dir(self, project_name: str, version_id: Optional[str] = None) 
 6. 帮助信息含版本号格式 + 带版本号示例 + --dim 合法值（bug#3）
 7. cicd 模式输出零回归
 8. verify 四层（L1-L4）全过
+
+---
+
+## 补充修复（交付后实测发现）：参数顺序无关解析
+
+**问题**：`CommandParser.COMMANDS["compare"]` 原正则把可选参数顺序写死为 `--version-a --version-b --type --dim`（顺序固定可选组）。用户按帮助示例把 `--type` 放最前（`/compare A B --type ai --version-a v1`）则整条正则不匹配 → 解析失败回退帮助。
+
+**根因**：本次帮助示例改为 `--type` 在前，但正则顺序固定未同步，示例与正则矛盾（本次交付遗漏）。
+
+**修法**（`cli/app.py`）：
+- compare 正则放宽为 `^/compare <project_a> <project_b> (?P<options>.*)$`
+- `CommandParser.parse` 对 compare 调用新增 `_parse_compare_options(options_str)` token 解析（顺序无关提取 `--version-a/--version-b/--type/--dim`，向后兼容原顺序）
+- 帮助文案补「（--type / --version-a / --version-b / --dim 顺序任意）」
+
+**测试**：`tests/cli/test_command_parser.py`（7 用例：`--type` 在前 / 原顺序兼容 / 无 flag / 省 --type / --dim+--type / --dim 在 --type 前不被吃掉 / 非法 --type 忽略）。

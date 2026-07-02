@@ -37,4 +37,10 @@
 - 验证：ruff format --check ✓；ruff check 零新增（F541 :1659 为既有 _generate_compare_markdown）；pytest compare+storage+cli 23 passed（含新回归 + test_run_both_compare_passthrough + bug#1 NameError 回归）。
 - 🟢建议未处理（_markdown_to_html 与 prompt_utils 重复、AI/CICD HTML CSS 约 200 行重复）→ 记为后续技术债（reviewer-reporter 重构范围），不阻塞本次。
 - verdict 状态：issues 中唯一 🟡blocker 已闭环；2 项 🟢建议留存后续。
+
+【补充修复（交付后实测）：参数顺序无关解析】
+- 用户实测 `/compare pytorch TensorRT-LLM --type ai --version-a v49_.. --version-b v104_..` 解析失败、回退帮助。
+- 根因：`CommandParser` compare 正则把可选参数顺序写死（--version-a/--version-b/--type/--dim），本次帮助示例改为 --type 在前与之矛盾，整条正则失配。
+- 修复（cli/app.py）：正则放宽为捕获 `options` 残串 + 新增 `_parse_compare_options` token 解析（顺序无关，向后兼容）；帮助文案标注顺序任意。
+- 测试：tests/cli/test_command_parser.py 7 用例全过（含用户报错顺序）。本次交付遗漏，归因于首次修复未覆盖"正则顺序固定"这一既有约束。
 - changed_files: ["F:\\code\\evaluationagent\\src\\evaluator\\agents\\compare_agent.py","F:\\code\\evaluationagent\\src\\evaluator\\cli\\app.py","F:\\code\\evaluationagent\\src\\storage\\manager.py","F:\\code\\evaluationagent\\tests\\agents\\test_compare_agent.py","F:\\code\\evaluationagent\\tests\\storage\\__init__.py","F:\\code\\evaluationagent\\tests\\storage\\test_version_dir_prefix.py","F:\\code\\evaluationagent\\tests\\cli\\__init__.py","F:\\code\\evaluationagent\\tests\\cli\\test_compare_render.py"]
