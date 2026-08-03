@@ -11,6 +11,7 @@
   - `pitfalls` both 条目加【已修复】+ 新增「CICD retry 多源触发链」条目
   - `docs/specs/fix-cicd-retry-multi-round-blindspot.md` 加复核注（前提错误，待重评）
   - 新增 `docs/ROADMAP.md`（已实现 / 待优化 / 未来演进 三态视图，用户诉求落地）
+- **双引擎描述重新核查修正（2026-08-03，应设计者反馈「描述不准」）**：原"对称镜像"叙事失真——亲自对比双引擎各阶段代码后发现 core 内多处**双向不对齐**。已改为「共用骨架、领域不同」：新增 ARCHITECTURE §3.7 双引擎差异对照、重写 ROADMAP §五、清理 CLAUDE/README 等残留「对称」表述。核心发现：(1) selective_batch / retry_hint / JSON 健壮性 / 启发式兜底 / check 分键 = **AI 独有**，应回填 CICD；(2) report_contract 契约 / rounds_data 结构化 = **CICD 独有**，应回填 AI；(3) fix 路径**仅 CICD**，AI 走 inline 自愈 + 降 warning；(4) AI batch 键名错位 / SimpleToolUseMonitor 幽灵链 / CICD stage_organization 死代码等被「对称」叙事掩盖的 bug
 - **CICD retry multi_round_check「盲区」经核实不成立**：MultiRoundCheck 失败已由 `validation_result.needs_retry` 桥接触发 `rerun_multi_round`（`multi_round_check_agent.py:76-89` → `retry_handling_agent.py:130-145`）；该 spec 未落地且前提与现码冲突，已加复核注待重评/归档
 - 已落地"特性交付范式"（feature-pipeline + verify-eval-agent + design-reviewer/implementer/code-reviewer + 高风险 hook + pitfalls/handoff），范式产物在 `.claude/`
 - harness 改进候选：#2(tiktoken)/#3(429)/#8(AI tool 超时)/#9(删死代码)/#10(max_attempts 配置化) 已实施；#1/#4/#6/#7/#11 缓或不做；#5（CICD 选择性重试）需设计
@@ -37,7 +38,7 @@
 - **dev 依赖只有 pytest+ruff（无 mypy）** → verify L1 里 mypy 可选，未装则跳过（且当前 .venv 连 pytest/ruff 都没装，见阻塞项）
 - 图调用模板：`cli/app.py:872` 的 `initial_state` + `_invoke_graph`（先试 LangGraph server，fallback 本地 `graph.invoke`）
 - 结构化真相源：`cicd_assembled_data` / `ai_assembled_data` / `report_contract` / `report_artifacts` / `cicd_retry_result` / `ai_retry_result`
-- 双引擎对称：`agents/cicd/` ↔ `agents/ai/`（AI 侧多 `ai_batch_input_build_agent`，是**能力对称**非文件一一对应）
+- 双引擎**共用骨架、领域不同**（非对称镜像）：`agents/cicd/` ↔ `agents/ai/` 同拓扑，但 core 内多处**双向不对齐**（selective_batch / retry_hint / 健壮性兜底 AI 独有、report_contract / rounds_data CICD 独有、fix 仅 CICD 等，见 ROADMAP §五 与 ARCHITECTURE §3.7）
 - 交互式 CLI 是 prompt_toolkit REPL + 真 LLM + 中途 `input()`，**不要用 subprocess 驱动它做自动化测试**（L4 改为 graph.invoke + LLM mock，见 verify-eval-agent SKILL.md）
 - 高风险清单**以 `.claude/hooks/guard_high_risk.py` 的 `HIGH_RISK_FILES`/`HIGH_RISK_DIRS` 为权威**（CLAUDE.md 已对齐）
 

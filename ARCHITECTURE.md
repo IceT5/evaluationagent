@@ -4,7 +4,7 @@
 > 最后更新: 2026-06-29  
 > 状态: 双引擎架构（CICD + AI 工程化分析）
 
-本次版本相对 2.4.0 的核心变化：从单一 CI/CD 分析演化为 **CICD + AI 工程化分析双引擎**；CICD/AI 统一为对称的 Wrapper Sub-Graph 架构，支持并行触发与独立重试；Reviewer 升级为双引擎双检查；状态字段从约 30 个扩展到 100+。
+本次版本相对 2.4.0 的核心变化：从单一 CI/CD 分析演化为 **CICD + AI 工程化分析双引擎**；CICD/AI 采用 Wrapper Sub-Graph 架构（**包装层 `prep→core→finalize` 成对、core 内 13 节点同拓扑**，但领域逻辑与多项策略不同——非"对称镜像"，见 §3.7），支持并行触发与独立重试；Reviewer 升级为双引擎双检查；状态字段从约 30 个扩展到 145 个 Annotated reducer 字段。
 
 ---
 
@@ -178,7 +178,7 @@ intent_parser ──► orchestrator ──(route_intent)──┐
 
 ### 3.2 Wrapper Sub-Graph 模式
 
-CICD 与 AI 子图**完全对称**，都采用 `prep → core → finalize` 三段包装结构（`main_graph.py`）：
+CICD 与 AI 子图**共用 `prep → core → finalize` 三段包装骨架**（包装层成对实现：`_cicd_prep`/`_ai_prep`、`_cicd_finalize`/`_ai_finalize`）；但 **core 内部多处不对齐**（summary/organize 顺序相反、check 路由双层 vs 单层、fix 路径仅 CICD 等，详见 §3.7）：
 
 | 阶段 | CICD | AI | 职责 |
 |------|------|-----|------|
@@ -207,11 +207,13 @@ CICD 与 AI 子图**完全对称**，都采用 `prep → core → finalize` 三�
 
 | decision | 路由 | 含义 |
 |----------|------|------|
-| `fix` | `report_fix_apply` | 报告存在幻觉，进入修复 |
+| `fix` | `report_fix_apply` | 报告存在幻觉，进入修复（**仅 CICD 触发**；AI 见下注） |
 | `retry` | `cicd` 或 `ai`（独立判断） | 分析质量不达标，按引擎各自重试 |
 | `pass` | `reporter` | 校验通过，生成报告 |
 
 `retry` 时根据 `cicd_review_result.needs_retry` / `ai_review_result.needs_retry` 与各自的 `*_reviewer_retry_count < 3` **独立**决定重做哪一个引擎——即 CICD 可重试而 AI 直接通过，反之亦然。`report_fix_apply` 成功后回 `reviewer` 复检，重试耗尽则回对应引擎或放行 `reporter`。
+
+> **fix 路径的双引擎差异（重要）**：`fix` 决策与 `report_fix_apply` 节点**仅 CICD 走**（reviewer `_review_cicd_report` 可产 `decision=fix`）。AI 侧 `_review_ai_report` **不返回 decision**，而是 **inline 自愈**（`_fix_ai_evidence_paths` 直接删除虚构证据路径）并把 `evidence_fabricated` **降级为 warning**——既不触发 fix 也不触发 retry。`_merge_review_results`（`reviewer_agent.py:1326`）仅认 CICD 侧的 `decision=="fix"`。即：CICD 报告幻觉走 plan/apply 两阶段修复，AI 报告幻觉走静默删除 + 降级。
 
 ### 3.5 CICD 子图内部流水线
 
@@ -243,7 +245,7 @@ extract → plan → [multi_round → multi_round_check] → [batch_input_build 
 - 双层校验：Contract Check（分批前，判输入合法性）与 Final Validation（assembly 后，判产物完整性）必须分离。
 - 报告冻结章节：`项目概述` / `CI/CD 整体架构图` / `各阶段详情` / `脚本目录索引` / `关键发现和建议` / `附录`。empty-script 必须建模为合法空态。
 
-### 3.6 AI 子图内部流水线（与 CICD 对称）
+### 3.6 AI 子图内部流水线（与 CICD 共用骨架，顺序与校验不同）
 
 `AIOrchestrator` 编排（`agents/ai/`）：
 
@@ -262,6 +264,28 @@ extract → plan → [multi_round → multi_round_check] → [batch_input_build 
 - `report`：AIReportGenerationAgent 渲染 AI 工程化分析 Markdown。
 
 AI 侧的核心结构化真相源为 `ai_assembled_data`，对应 CICD 的 `cicd_assembled_data`；`ai_retry_result` 对应 `cicd_retry_result`。AI 子图支持 Tool Use（由 `EVAL_BATCH_TOOL_USE_*` 配置控制，配额随重试递减）。
+
+### 3.7 双引擎差异对照（共用骨架，core 不对称）
+
+> 反复强调：双引擎**不是"对称镜像"**。共用的是四层骨架（Wrapper 三段包装 / 13 同拓扑节点 / 真相源契约对偶 `*_assembled_data`+`*_retry_result` / Reviewer 双检查 + 按引擎独立重试）；不同的既包括必然的**领域逻辑**，也包括多处**双向**的策略不对齐。修复原则：**对齐健壮一方**，但勿误以为两 core 应逐节对称。
+
+**合理领域差异**（acceptable，非债）：数据源（`ci_data`↔`ai_data`）、多轮轮数（5↔3）、评分维度（security/best_practices↔modularity/documentation）、合并产物（CICD 有 `merged_response`、AI 无）、Tool Use 架构（两阶段补证↔单阶段主链）、quality check（主动修复↔纯校验）、报告渲染（契约式↔直渲染）、调用关系图（CICD 架构图另有产物↔AI 报告内 Mermaid）。
+
+**未对齐债**（应对齐健壮一方）：
+
+| 维度 | 现状 | 健壮方 |
+|------|------|--------|
+| selective_batch 选择性重试 | AI 有（只补缺失 item 省 token）/ CICD 无（整组重跑） | AI |
+| retry_hint 注入 | AI 有（多轮重跑带问题提示）/ CICD 无（盲重试） | AI |
+| report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD |
+| rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD |
+| 健壮性兜底 | AI summary 有启发式评分 + 字段级 JSON 解析 + 截断修复 / CICD 无 | AI |
+| check 结果分键 | AI 按 stage 分键（ai_multi_round_check_result/ai_quality_check）/ CICD 共享 validation_result（last-writer-wins 风险） | AI |
+| summary/organize 顺序 | CICD `summary→organize` / AI `organize→summary`（都有道理，AI 依赖声明更准） | — |
+| fix 路径 | 仅 CICD（plan/apply 两阶段）/ AI inline 自愈 + 降级 warning | 见 §3.4 注 |
+| 外层重试入口 | CICD 三重（`route_after_cicd` 自环 + 子图内 + reviewer）/ AI 两重 | 偏 CICD 历史遗留过度工程 |
+
+**被"对称"叙事掩盖的实现 bug**（独立于对齐，详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五）：AI batch 键名错位（`batch_results` vs `batches`）致 summary_cards 死代码、AI `SimpleToolUseMonitor`+`ai_tool_quota_per_item` 幽灵能力链（全链传递终点不消费）、CICD `stage_organization_agent.py` ~400 行正则重组死代码 + `report_generation_agent.py` 尾部 `SummaryGenerationAgent` 死类、`cicd_report_md` 路径/内容语义歧义。
 
 ---
 
@@ -294,7 +318,7 @@ class MyAgent(BaseAgent):
 
 ### 4.2 Agent 全量清单
 
-> inputs/outputs 取自各 `describe()`。CICD 与 AI 子 Agent 镜像对称设计。
+> inputs/outputs 取自各 `describe()`。CICD 与 AI 子 Agent **同拓扑、字段前缀隔离**（`cicd_*` / `ai_*`），但**实现层多处不对齐**（非逐节对称，见 §3.7）。
 
 #### 核心 Agent（18 个）
 
@@ -319,7 +343,7 @@ class MyAgent(BaseAgent):
 | ErrorHandlerAgent | output | 统一错误处理 | errors | error_report, error_recoverable |
 | StateValidationAgent | validation | 状态完整性验证 | current_step, completed_steps | validation_result |
 
-#### CICD 子 Agent（11 + 编排器）
+#### CICD 子 Agent（13 个 Agent 类 + 编排器，编译为 11 个图功能节点 + retry/fail_finalize）
 
 | Agent | 职责 | outputs |
 |-------|------|---------|
@@ -338,7 +362,7 @@ class MyAgent(BaseAgent):
 | ReportGenerationAgent | Markdown 报告 | cicd_report_md |
 | CICDOrchestrator | 编排器 | cicd_analysis, cicd_report_md, architecture_json |
 
-#### AI 子 Agent（13 + 编排器）
+#### AI 子 Agent（13 个 Agent 类 + 编排器）
 
 | Agent | 职责 | outputs |
 |-------|------|---------|
@@ -494,7 +518,7 @@ src/storage/manager.py           # StorageManager
 
 | 版本 | 日期 | 变更内容 |
 |------|------|---------|
-| 3.0.0 | 2026-06-29 | 双引擎架构（CICD + AI）；CICD/AI 对称 Wrapper Sub-Graph；并行安全（选择性字段提取 + keep_last）；Reviewer 双检查与独立重试；状态字段扩展至 145 个 Annotated reducer 字段；Agent 清单迁入本文档 |
+| 3.0.0 | 2026-06-29 | 双引擎架构（CICD + AI）；CICD/AI Wrapper Sub-Graph（**包装层对称、core 同拓扑但领域逻辑不同**，非对称镜像）；并行安全（选择性字段提取 + keep_last）；Reviewer 双检查与独立重试；状态字段扩展至 145 个 Annotated reducer 字段；Agent 清单迁入本文档 |
 | 2.4.0 | 2026-04-19 | 补充 11 个 handler agents、build_batch_input 节点，更新路由表 |
 | 2.3.x | 2026-04 | 触发条件修复、无效连接清理、Agent 详细说明 |
 | 2.1.0 | 2026-03-21 | CLI 统一 LangGraph 工作流 |
@@ -508,7 +532,7 @@ src/storage/manager.py           # StorageManager
 
 | 术语 | 定义 |
 |------|------|
-| 双引擎 | CICD 架构分析 + AI 工程化分析两条对称的分析流水线 |
+| 双引擎 | CICD 架构分析 + AI 工程化分析两条**共用骨架、领域不同**的分析流水线（非对称镜像，见 §3.7） |
 | Wrapper Sub-Graph | `prep→core→finalize` 三段包装的子图结构，CICD/AI 共用 |
 | CICDOrchestrator / AIOrchestrator | 子图内部编排器，提供 `.graph` 供主图嵌入 |
 | `*_assembled_data` | 各引擎唯一结构化真相源（`cicd_assembled_data` / `ai_assembled_data`） |

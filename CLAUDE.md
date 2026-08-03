@@ -47,7 +47,7 @@
 - 所有 Agent 必须继承 `BaseAgent`，通过 `safe_run()` 调用，禁止直接调用 `run()`
 - CLI 层不处理业务逻辑，只负责输入/输出
 - 主图定义在 `src/evaluator/core/graphs/main_graph.py`；CICD/AI 子图是 `prep→core→finalize` 包装结构，`core` 由各 orchestrator（`agents/cicd/`、`agents/ai/`）的 `.graph` 属性提供并在主图内嵌入——**这是当前唯一的图组织方式**，不要再新增独立的图定义文件
-- CICD 与 AI 是对称镜像设计的两条流水线，修复要对齐健壮一方，不另造一套
+- CICD 与 AI **共用 `prep→core→finalize` 执行骨架与状态契约**，但**领域逻辑各自不同**（数据源 / 分析单元 / 输出结构 / 评分维度 / 渲染方式）；core 内部策略层多处**双向未对齐**（有些 CICD 更好、有些 AI 更好，见 [docs/ROADMAP.md](./docs/ROADMAP.md) §双引擎差异）。修复时**对齐健壮一方**，不另造一套——但勿误以为两 core 应逐节对称
 
 ### 并发约束
 
@@ -68,7 +68,7 @@ RunnableParallel(...)        # 应通过 parallel_execute 包装
 - 所有字段在 `src/evaluator/state.py` 中定义，新增字段必须同步更新 `EvaluatorState`（全字段声明 reducer）
 - Agent 返回必须是 state 超集：`return {**state, "new_field": value}`，不能删除字段
 - **CICD 链路**：`cicd_assembled_data` 是唯一结构化真相源，`cicd_retry_result` 是唯一重试决策对象，`merged_response` 仅用于展示/调试
-- **AI 链路**：`ai_assembled_data` 是唯一结构化真相源，`ai_retry_result` 是唯一重试决策对象（与 CICD 对称）
+- **AI 链路**：`ai_assembled_data` 是唯一结构化真相源，`ai_retry_result` 是唯一重试决策对象（与 CICD 对应；双引擎共用骨架但 core 不对称，见下）
 - **并行节点输出约定**：`cicd` / `ai` 节点只回写自有字段（`cicd_*` / `ai_*`）+ `errors`，**不得展开 `**state`**，否则并行同时写同一 key 触发 `InvalidUpdateError`
 
 ### 禁止事项速查
@@ -102,7 +102,7 @@ RunnableParallel(...)        # 应通过 parallel_execute 包装
 | `src/evaluator/core/routes.py` | 条件路由函数 |
 | `src/evaluator/utils/concurrency.py` | 统一并发工具 `parallel_execute` |
 | `src/evaluator/agents/cicd/` | CICD 子 Agent + `CICDOrchestrator` |
-| `src/evaluator/agents/ai/` | AI 子 Agent + `AIOrchestrator`（与 cicd 对称） |
+| `src/evaluator/agents/ai/` | AI 子 Agent + `AIOrchestrator`（与 cicd 同拓扑、前缀隔离，实现层不对齐） |
 | `src/evaluator/skills/ci_analyzer/` | CI/CD 数据提取技能 |
 | `src/evaluator/skills/ai_analyzer/` | AI 配置提取技能 |
 | `src/storage/manager.py` | 存储管理器 |
@@ -148,7 +148,7 @@ class MyAgent(BaseAgent):
 
 **字段命名**：`{agent}_result`（执行结果）、`{agent}_output`（输出数据）、`{data}_data`（原始数据）、`{data}_json`（JSON 数据）。双引擎字段强制前缀隔离：`cicd_*` / `ai_*`。
 
-**CI/CD 链路契约**（AI 链路对称对应）：
+**CI/CD 链路契约**（AI 链路对应）：
 
 - `cicd_assembled_data` 是最终结构化真相源；`ai_assembled_data` 同理
 - `batch_input_context` 是多轮到分批之间的显式输入契约

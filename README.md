@@ -14,7 +14,7 @@
 - **项目对比**：使用 LLM 对多个项目的 CI/CD 架构进行智能对比分析
 - **持久化存储**：支持项目版本管理（版本号数值序排序、latest 软链，Windows copytree 降级）和历史记录
 - **交互式 CLI**：友好的命令行界面，输入 `/` 显示命令列表
-- **可扩展架构**：基于 LangGraph 的 Agent 编排框架，CICD/AI 双引擎对称镜像设计，便于扩展
+- **可扩展架构**：基于 LangGraph 的 Agent 编排框架，CICD/AI 双引擎**共用执行骨架、领域各自不同**（非对称镜像），便于扩展
 
 ## 架构
 
@@ -46,7 +46,7 @@ src/evaluator/
 │   ├── ai_agent.py         # AI 工程化分析主入口
 │   ├── reviewer_agent.py / reporter_agent.py / compare_agent.py
 │   ├── cicd/               # CICD 子 Agent + CICDOrchestrator
-│   ├── ai/                 # AI 子 Agent + AIOrchestrator（与 cicd 对称）
+│   ├── ai/                 # AI 子 Agent + AIOrchestrator（与 cicd 同拓扑）
 │   ├── handlers/           # 11 个命令处理 Agent
 │   └── ...
 ├── state.py / config.py     # 统一状态定义（EvaluatorState，145 字段全 reducer）/ 全局配置

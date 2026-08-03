@@ -54,7 +54,7 @@
 
 ## 二、CICD / AI 对齐债（镜像设计的未对齐项）
 
-> 背景：CICD/AI 是镜像设计（见 memory `feedback_cicd_ai_align`），AI 较晚建，几处未对齐健壮的 CICD。
+> 背景：CICD/AI 曾按"镜像设计"构想，AI 较晚建。但 **2026-08-03 全阶段代码核查证实双引擎非对称镜像**——core 内多处**双向**不对齐（有些 CICD 更好、有些 AI 更好）。**完整的双引擎差异对照见 [ROADMAP §五](./ROADMAP.md) 与 [ARCHITECTURE §3.7](../ARCHITECTURE.md)**；本节仅保留 LLM 编排机制相关的 #5/#6/#7。
 
 ### 5. CICD 重试边未真正"选择性"
 - **现象**：`cicd_retry_result` 定义了 5 种 retry_mode（rerun_multi_round/reassemble/rerun_batch/rerender_report/...）并记录 `retry_entry_stage`，但子图重试边**总是回到 `invoke_multi_round`**，选择性语义未生效。

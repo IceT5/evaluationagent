@@ -16,7 +16,7 @@
 
 | 能力 | 说明 | 证据 |
 |------|------|------|
-| **双引擎 CICD+AI 对称流水线** | `prep→core→finalize` 包装子图，`core` 嵌入各 orchestrator 编译子图（CICD 13 节点、AI 13 节点），LangGraph 唯一编排 | `core/graphs/main_graph.py`；`agents/cicd/orchestrator.py`、`agents/ai/orchestrator.py` |
+| **双引擎 CICD+AI（共用骨架、领域不同）** | 两引擎共用 `prep→core→finalize` 骨架 + 13 同拓扑节点 + 真相源契约对偶 + Reviewer 双检查；但**领域逻辑各自不同**（数据源/分析单元/输出/评分/渲染）+ 多处策略层**双向不对齐**（**非对称镜像**，见 §五 与 [ARCHITECTURE §3.7](../ARCHITECTURE.md)） | `core/graphs/main_graph.py`；`agents/cicd/orchestrator.py`、`agents/ai/orchestrator.py` |
 | **CICD 多轮 + 分批拆分** | 5 轮多轮骨架 + 两阶段 Tool Use（Phase A 静态 + Phase B entity 级补证） | `cicd/llm_invocation_agent.py`（LLMMultiRound / LLMBatch） |
 | **真相源单一契约** | `cicd_assembled_data`/`ai_assembled_data` 唯一结构化真相源；`*_retry_result` 唯一重试决策；`section_assignment_result` 单一归属；`report_artifacts` 章节真相源；`report_contract` 冻结 | CLAUDE.md 状态约束 |
 | **触发层 ci_data 权威重建** | QualityCheck 丢弃 LLM trigger 边，按 `workflow.triggers` 重建 trigger→workflow、按 `jobs.calls_workflows` 重建 workflow→workflow | `cicd/quality_check_agent.py`（`_supplement_connections`） |
@@ -92,19 +92,35 @@
 
 ---
 
-## 五、双引擎对称缺口（与「对称镜像」宣称的偏差）
+## 五、双引擎差异（共用骨架、领域不同、双向不对齐）
 
-CLAUDE.md 宣称 CICD/AI 对称镜像，但实际存在几处未对齐（修复原则：对齐健壮一方，不另造一套）：
+> 双引擎**不是对称镜像**：共用四层骨架（Wrapper 三段包装 / 13 同拓扑节点 / 真相源契约对偶 / Reviewer 双检查），但领域逻辑不同 + 多处策略**双向**不对齐（有些 CICD 更好、有些 AI 更好）。全量差异对照见 [ARCHITECTURE.md §3.7](../ARCHITECTURE.md)。本节聚焦「待优化的债」与「被掩盖的 bug」。
 
-| 缺口 | 现状 | 证据 |
-|------|------|------|
-| 外层 max_retries | CICD=3 / AI=2 | `cicd_agent.py` vs `ai_agent.py` |
-| Reviewer 检查方式 | CICD 用 LLM 提取 job；AI 纯确定性 7 项 | `reviewer_agent.py` |
-| BatchInputBuild 导出 | CICD 内联 orchestrator（无独立文件）；AI 有独立 `AIBatchInputBuildAgent` | `cicd/` vs `ai/ai_batch_input_build_agent.py` |
-| MultiRoundCheck 顶层导出 | CICD 未顶层导出；AI 已顶层导出 | `agents/__init__.py` |
-| fix 模块 / storage 持久化 | 仅 CICD 有（AI 报告未进版本化结构） | `fix/`、`storage/` |
-| fallback 绕图 | AI 保留 `_run_fallback`；CICD 已禁止 `run_sequential` | `ai/orchestrator.py:168-192` vs `cicd/orchestrator.py:326-336` |
-| summary/organize 顺序 | 两引擎不一致 | `cicd/orchestrator.py` vs `ai/orchestrator.py` |
+### 未对齐债（对齐健壮一方）
+
+| 债 | 现状 | 健壮方 | effort |
+|----|------|--------|--------|
+| selective_batch 选择性重试 | AI 有（只补缺失 item 省 token）/ CICD 无（整组重跑） | AI | 中 |
+| retry_hint 注入 | AI 有（多轮重跑带问题提示）/ CICD 无（盲重试，即 memory 记的 CICD multi-round blindspot） | AI | 中 |
+| report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD | 中 |
+| rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD | 中 |
+| 健壮性兜底 | AI summary 有启发式评分 + 字段级 JSON 解析 + 截断修复 / CICD 无（失败即空摘要） | AI | 低-中 |
+| check 结果分键 | AI 按 stage 分键 / CICD 共享 `validation_result`（last-writer-wins 风险） | AI | 中 |
+| storage 持久化 | 仅 CICD 产物进版本化 / AI 报告未进 storage 结构（reporter 绕过直写盘） | — | 中 |
+| 外层重试入口 | CICD 三重（`route_after_cicd` 自环 + 子图内 + reviewer）/ AI 两重 | 偏 CICD 过度工程，应简化 | 中 |
+
+### 被"对称"叙事掩盖的实现 bug
+
+| bug | 位置 | 影响 |
+|-----|------|------|
+| AI batch 键名错位 | `ai_llm_invocation_agent.py`：`_execute_batches` 产 `batches`，`AILLMBatchAgent` 读 `batch_results` | summary_cards 提取死代码（真 card 由 AIResultMerging 重建才没暴露） |
+| AI SimpleToolUseMonitor 幽灵能力链 | `ai_tool_quota_per_item`（state→routes→retry→invocation 全链传递，终点不消费） | 声明了能力却完全不生效；要么接入要么删整条链 |
+| CICD stage_organization 死代码 | `cicd/stage_organization_agent.py` ~400 行正则重组（主路径早返回后不再走到） | 维护负担 |
+| CICD report 死类 | `report_generation_agent.py:236-386` `SummaryGenerationAgent`（实际用 `CICDSummaryGenerationAgent`） | 维护负担 |
+| cicd_report_md 语义歧义 | live 运行=路径、storage 加载=内容；与 `ai_report_md`（始终内容）不同 | compare/导出消费者易踩坑 |
+| CICD DataExtraction 清空 errors | `data_extraction_agent.py:79` 成功路径写死 `errors:[]` | 抹掉并行/上游累积错误 |
+
+> **注**：以下**不是债**（合理领域差异，见 ARCHITECTURE §3.7）：数据源、多轮轮数（5↔3）、评分维度、合并产物、Tool Use 架构、quality check 修复 vs 校验、报告渲染范式、调用关系图、summary/organize 顺序（都有道理）、fix 路径仅 CICD（设计差异，ARCHITECTURE §3.4）、BatchInputBuild 内联 vs 独立（薄包装可接受）、外层 max_retries（CICD `range(3)` 与 AI `range(2+1)` 都是 3 次尝试，行为等价）。
 
 ---
 
