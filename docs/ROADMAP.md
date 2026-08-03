@@ -76,6 +76,7 @@
 | **CI/CD 安全分析维度** | permissions / secret 泄露 / 硬编码检测（session 004 P1，CICD 评估价值增量） |
 | **报告 PDF / CSV 导出** | 当前仅 Markdown/HTML（session 004 P2） |
 | **LLM 超时改 asyncio 真取消（harness #4）** | 现 daemon 线程 `join(timeout)` 无法真正中止，超时后底层 HTTP 仍占用连接；收益低于改造成本故缓 |
+| **deepagent 框架迁移评估** | 05-21（session 9ae97eb6）评估 LangGraph -> deepagent（纯技术角度），当前不迁移；保留评估结论供未来参考 |
 
 ---
 
@@ -100,7 +101,7 @@
 
 | 债 | 现状 | 健壮方 | effort |
 |----|------|--------|--------|
-| selective_batch 选择性重试 | AI 有（只补缺失 item 省 token）/ CICD 无（整组重跑） | AI | 中 |
+| selective_batch 选择性重试 | AI 有（**缺失 batch 重试**省 token，06-03 从「只补缺失 item」演进）/ CICD 无（整组重跑） | AI | 中 |
 | retry_hint 注入 | AI 有（多轮重跑带问题提示）/ CICD 无（盲重试，即 memory 记的 CICD multi-round blindspot） | AI | 中 |
 | report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD | 中 |
 | rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD | 中 |
@@ -108,6 +109,7 @@
 | check 结果分键 | AI 按 stage 分键 / CICD 共享 `validation_result`（last-writer-wins 风险） | AI | 中 |
 | storage 持久化 | 仅 CICD 产物进版本化 / AI 报告未进 storage 结构（reporter 绕过直写盘） | — | 中 |
 | 外层重试入口 | CICD 三重（`route_after_cicd` 自环 + 子图内 + reviewer）/ AI 两重 | 偏 CICD 过度工程，应简化 | 中 |
+| fix 路径 | 仅 CICD（plan/apply 两阶段）/ AI 走 inline 自愈 + 降级 warning | CICD | 中（deferred shared intent：6b7516ea 定位公共模块，有意 defer 等 AI 稳定后再做） |
 
 ### 被"对称"叙事掩盖的实现 bug
 
@@ -120,7 +122,13 @@
 | cicd_report_md 语义歧义 | live 运行=路径、storage 加载=内容；与 `ai_report_md`（始终内容）不同 | compare/导出消费者易踩坑 |
 | CICD DataExtraction 清空 errors | `data_extraction_agent.py:79` 成功路径写死 `errors:[]` | 抹掉并行/上游累积错误 |
 
-> **注**：以下**不是债**（合理领域差异，见 ARCHITECTURE §3.7）：数据源、多轮轮数（5↔3）、评分维度、合并产物、Tool Use 架构、quality check 修复 vs 校验、报告渲染范式、调用关系图、summary/organize 顺序（都有道理）、fix 路径仅 CICD（设计差异，ARCHITECTURE §3.4）、BatchInputBuild 内联 vs 独立（薄包装可接受）、外层 max_retries（CICD `range(3)` 与 AI `range(2+1)` 都是 3 次尝试，行为等价）。
+> **注**：以下**不是债**（合理领域差异，见 ARCHITECTURE §3.7）：数据源、多轮轮数（5↔3）、评分维度、合并产物、Tool Use 架构（CICD 两阶段静态+补证 / AI 单阶段主用 tool use，5-02 有意决策）、quality check 修复 vs 校验、报告渲染范式、调用关系图、summary/organize 顺序（都有道理，design_decision）、BatchInputBuild 内联 vs 独立（薄包装可接受）、外层 max_retries（CICD `range(3)` 与 AI `range(2+1)` 都是 3 次尝试，行为等价）。
+
+> **演进注**（session 证据，2026-08-03 透彻分析）：
+> - **summary 时序**已对齐：CICD summary 曾在 batch 前（不全面）、AI 在 batch 后；5-20~21 方案A 引入 `CICDSummaryGenerationAgent` 后置 batch 用 tool use 读全量，当前两引擎 summary 都在 batch 后，仅剩 summary/organize 相对顺序差异（design_decision）。
+> - **batch 分批策略**已收敛：CICD 数量分批 vs AI token 分批 -> CICD 07-01 引入 tiktoken 向 AI 的 token 方案对齐。
+> - **6-24『对齐健壮一方』**原则的健壮方因维度而异：retry 维度 CICD 健壮（06-03 AI 向 cicd 对齐外层重试）、check 维度 AI 健壮（06-24 cicd 向 AI 对齐）、trace 维度 CICD 健壮（05-23 AI 向 cicd 对齐 trace）。非固定某一引擎。
+> - **共用骨架起源**：4-19（b9d640e6）用户要求 AI「跟cicd流程类似」即起点决策；骨架先在 CICD（04-14~18）确立真相源契约/多轮+分批/报告契约/review-fix 四层，再共享给 AI。
 
 ---
 

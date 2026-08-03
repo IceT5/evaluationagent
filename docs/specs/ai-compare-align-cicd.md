@@ -4,7 +4,7 @@
 - **type**: feature（主）+ bugfix（附带 ×3）
 - **scope**: Agent（`compare_agent.py`）+ 维度定义（`compare_dimensions.py`）+ Core（`core/compare.py`）+ Core 类型（`core/types.py`）+ 测试
 - **risk**: medium（改动文件均不在 HIGH_RISK 清单）
-- **needs_symmetry**: 是（核心是 CICD/AI 双引擎对称）
+- **needs_symmetry**: 否（CICD/AI 共用骨架但领域不同、非对称镜像；compare 只需能力对称非机制对称）
 - **design-review**: 已过（opus 独立上下文，3 处阻塞/重要已并入本文）
 
 > 本文档假定 implementer 零上下文。所有行号以编写时为准，实施时以实际代码为准。
@@ -13,7 +13,7 @@
 
 ## 1. 背景与目标
 
-CICD 与 AI 是对称镜像的两条分析流水线。`/compare projA projB --type cicd|ai|both` 对比两个已分析项目。CICD 对比已成熟（完整维度体系）；**AI 对比是半成品**。
+CICD 与 AI 是**共用骨架、领域不同**的两条分析流水线（非对称镜像）。`/compare projA projB --type cicd|ai|both` 对比两个已分析项目。CICD 对比已成熟（完整维度体系）；**AI 对比是半成品**。
 
 **目标**：让 AI 工程能力对比在能力上对齐 CICD（维度体系 + 结构化对比 + 配置差异 + 改进建议 + 定制 HTML），并修 3 个 bug。注意：对齐是**能力对称**（都有 score_a/score_b/winner/维度表/HTML），**非机制对称**——AI 评分维度直接消费现成 0-10 分，不经 LLM 判分（CICD 因原始指标异构才需 LLM 归一到 0-100）。
 
@@ -227,7 +227,7 @@ def winner(self) -> str:
 - `test_cicd_compare_html_winner_tie`：CICD 维度打平时 HTML winner-badge 显示"平手"、score_bar 不崩（bug#2 对 CICD 报告的影响回归）
 
 **verify 四层**（implement-verify-review workflow 内）：
-- L3 契约：`safe_run` grep（CompareAgent 调用点）、双引擎对称 audit（AI 维度/对比表与 CICD 对称）、禁止事项
+- L3 契约：`safe_run` grep（CompareAgent 调用点）、双引擎能力对称 audit（AI 维度/对比表与 CICD 能力对齐）、禁止事项
 - L4 黑盒门：`--type ai` 端到端跑通，结构契约（comparison_result 字段齐全）
 
 ---

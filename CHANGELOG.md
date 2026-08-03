@@ -137,7 +137,7 @@
 
 ### 🔧 架构统一：CICD/AI 双引擎 Wrapper Sub-Graph
 - 从单一 CI/CD 分析演化为 **CICD + AI 工程化分析双引擎**
-- CICD 与 AI 统一为对称的 `prep → core → finalize` 包装子图，`core` 嵌入各 orchestrator 编译子图，LangGraph Studio 可展开
+- CICD 与 AI 统一为**共用骨架的**（非对称镜像） `prep → core → finalize` 包装子图，`core` 嵌入各 orchestrator 编译子图，LangGraph Studio 可展开
 - 新增 `finalize` 汇聚节点，统一汇总双引擎执行状态
 
 ### 🔀 并行安全机制
@@ -148,7 +148,7 @@
 ### 🤖 AI 工程化分析子图（新增 13 子 Agent）
 - 完整 AI 分析链路：AIDataExtraction → Planning → MultiRound(+Check) → BatchInputBuild → Batch → Merging → QualityCheck → Retry → StageOrganization → Summary → Report
 - 引入 Tool Use 架构（`EVAL_BATCH_TOOL_USE_*` 配置控制），配额随重试递减
-- 「阶段→域」两层结构组织，与 CICD 流水线镜像对称
+- 「阶段→域」两层结构组织，与 CICD 流水线**共用骨架**（领域逻辑不同）
 
 ### ✅ Reviewer 双检查与独立重试
 - ReviewerAgent 升级为 CICD + AI 双重检查，按 policy `fix/retry/pass` 分流
@@ -170,6 +170,47 @@
 - `AGENTS.md` 删除，开发规范并入 `CLAUDE.md`（Claude Code 自动加载），Agent 清单迁入 `ARCHITECTURE.md`
 - `ARCHITECTURE.md` 重构重写为 v3.0.0 双引擎架构
 - `README.md` 同步双引擎功能、配置、输出产物
+
+## 2026-06-01 ~ 06-25 - AI 报告优化 + CICD 对齐 AI（CHANGELOG 补录）
+
+### 🎨 AI 报告优化（06-01~04）
+- 06-01：AI 报告四色卡片重设计（spec+item / 调用关系+孤立item / 各阶段item数量 / 跨域item）；mermaid 调用关系图点击节点跳转 item
+- 06-03：AI invoke 拆分（多轮 vs batch 分开）；覆盖率检查统一 100%（item/workflow）；重试只做外层保护对齐 cicd；selective_batch 语义从「只补缺失 item」演进为「缺失 batch 重试」
+- 06-04：item 跨平台同名不去重（避免 batch 前误判）；reviewer 严格 100% 覆盖
+
+### 🔀 CICD 对齐 AI（06-22~25）
+- 06-22~23：item_id 重新设计（解决跨平台同名去重与计数）；孤立 item 排除 spec
+- 06-24：CICD 子图对齐 AI 子图（4 问题修复）--确立「对齐健壮一方」原则（健壮方因维度而异，非固定某一引擎）
+- 06-25：CICD 架构图幻觉触发器清理--丢弃 LLM 生成 trigger 边，按 ci_data 权威重建 trigger->workflow（memory `project_trigger_layer`）
+
+## 2026-05 - AI 工程化分析从设计到实现（CHANGELOG 补录）
+
+> 5 月是双引擎 AI 分析从设计到实现的关键期，CHANGELOG 此前整段空白。本段据 session 提问历史还原。双引擎起点见 4-19（b9d640e6）：用户要求 AI「跟cicd流程类似」，/analyze 不指定则默认并行触发。
+
+### 🔧 Tool Use 技术路线（05-01~03）
+- 05-01：tool use 模式无限循环 bug 暴露；为规避 LangSmith trace OOM 把 ci_data 从 state 移除改 ci_data_path，引发 Reviewer/Reporter 连锁功能受损（教训入 pitfalls：改 base 层/状态字段必须 grep 全部调用点）
+- 05-02：技术路线回调--以 develop0429 静态 prompt 为基线，确定「静态 prompt 为主 + tool use 辅助」中间态；tool use 价值是弥补 extraction 截断，专注 batch 阶段复杂 workflow/script
+- 05-03：Phase B 触发从 batch 级细化到 entity（workflow/script）级；AI 引入 tool use（弱化静态 prompt、主用 tool use、20 次配额）
+
+### 🤖 AI 分析功能实现（05-10~16）
+- 05-13：AI 分析设计文档落盘 docs/specs；reviewer/reporter 重构为 plugin 方式（公共模块提炼 defer，等 AI 稳定后再做）
+- 05-14：AI 分析功能代码实现；--cicd/--ai CLI 参数；cicd_*/ai_* 命名强制前缀隔离
+- 05-15：AI reviewer 补齐（初始实现遗漏）；消费对象纠正为 AI report 非 CI_ARCHITECTURE
+- 05-16：四层重试逻辑统一（LLM client / 子图 check / 外层 / reviewer 各自职责与计数隔离）；统一 langchain client；AI item 独立成 batch + spec_doc 单独成批不进功能域；并行节点回写约定确立（只回写 cicd_*/ai_* + errors，不展开 **state）
+
+### 📊 报告与 summary 对齐（05-17~21）
+- 05-17：AISummary 修复；summary json 产出供 compare 消费；AI 证据路径虚构删除 + prompt 限制
+- 05-18：domain_mapping.json description 改从 ai_data 获取而非 LLM 生成（解决大量空 >）；spec_doc 从功能域去除走独立章节
+- 05-18~20：AI html 报告多页签对齐 cicd（概览四色统计卡 + 评分雷达图 + 按域柱状图 + mermaid 调用关系图）
+- 05-20~21：CICD final summary 对齐 AI 架构（方案A）--引入 CICDSummaryGenerationAgent 后置 batch 用 tool use 读全量，省去重新设计 ai_item_summary_cards 两层结构
+- 05-21：deepagent 框架迁移技术评估（LangGraph -> deepagent，纯技术角度，当前不迁移）
+
+### 🔧 报告优化与目录扩展（05-22~30）
+- 05-22：two stage 改造后恢复分批重试路径；--ai/--skip-cicd 下 CICD 路径缺失兜底系统性修复；script batch 内容 LLM 智能精简
+- 05-23：LangSmith trace + LangGraph Studio 子图对齐--AI 子图所有新节点可 trace、Studio 可展开
+- 05-26：cicd/ai 处理模式一致性修复（只跑单引擎也生成报告）；ai_strategy 职责拆清
+- 05-28：CICD script batch 提取改用标题字样匹配替代编号匹配
+- 05-29~30：.github 下 coding agent 目录（codex/cursor/claude/gemini/copilot/opencode 等）提取范围扩展
 
 ## 2026-04 — CI/CD 报告质量与可观测性攻坚（CHANGELOG 补录）
 

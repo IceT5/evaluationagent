@@ -13,6 +13,18 @@
 
 ---
 
+## 改 base 层/状态字段必须 grep 全部调用点（ci_data -> ci_data_path 连锁受损）
+- **症状**：为规避 LangSmith trace OOM 把 `ci_data` 从 state 移除改 `ci_data_path`（路径），当时判断「不影响功能」，实际 ReviewerAgent 缺 report_md、ReporterAgent 缺 review_result、架构图/触发条件丢失等大面积功能受损。
+- **根因**：`ci_data` 是多个 Agent 的输入，改成 `ci_data_path` 后未读路径重新加载的 Agent 拿不到数据。改 base 层/状态字段时只看改点，没 grep 全部消费方。
+- **修法/教训**：改 `state.py` 字段 / `base_agent.py` / 任何被多 Agent 消费的契约字段前，必须 `grep -r "<field>" src/evaluator --include="*.py"` 列出全部调用点，逐一确认改造或兼容。状态字段是 Agent 间的隐式契约，改字段名/形态等于破坏契约。
+- **ref**：session 1aa386f5（2026-05-01）；CLAUDE.md 状态约束
+
+## Tool use 技术路线：全面替代静态 prompt 会失控，回归「静态为主 + tool 辅助」
+- **症状**：04-30 全面用 tool use 替代静态 prompt，05-01 即出现无限循环 + 输出质量恶化，反复修复不生效（tool use 返回 2chars 疑似失败）。
+- **根因**：静态 prompt 对结构化内容（CICD YAML）已稳定；tool use 适合弥补 extraction 截断（读 script/外部 ci config），但全面替代后 LLM 行为不可控。两条路线各有适用域，强行二选一导致失控。
+- **修法/教训**：技术路线不要非此即彼。CICD 用「静态 prompt 为主 + tool use 辅助（Phase B entity 级补证）」；AI 因内容是异构自然语言文档才主用 tool use（配额 20 次）。选路线要基于内容特性，且改路线后要跑实测验证不回归。
+- **ref**：session 44c3ae05（2026-05-02 回调）；CHANGELOG 2026-05；ARCHITECTURE §3.7 Tool Use 架构差异
+
 ## CICD retry 多源触发链——MultiRoundCheck 失败经 validation_result 桥接，非独立分支
 - **症状**：审 CICD retry 时以为「MultiRoundCheck 失败在 `_build_retry_result` 没有独立 if 分支 = 盲区 = 失败不重试」，据此草拟 spec 要在最前面加 `multi_round_check` 第一优先级分支。
 - **根因**：误判。MultiRoundCheck 失败**不是**靠 `multi_round_check_result` 字段直接进 retry 决策，而是 `MultiRoundCheckAgent.run` 失败时**同时写三个字段**：`multi_round_check_result.status=failed` + `validation_result={needs_retry:True, failure_scope:"multi_round"}` + `cicd_failure_data`（`multi_round_check_agent.py:76-89`）。`_build_retry_result` 的 `elif validation_result.needs_retry` 分支（`retry_handling_agent.py:130-145`）消费 `failure_scope=="multi_round"` → 设 `retry_mode=rerun_multi_round`、`requested=True`。故失败 **IS** 触发重试，「盲区」不成立。

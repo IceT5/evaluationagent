@@ -289,6 +289,8 @@ AI 侧的核心结构化真相源为 `ai_assembled_data`，对应 CICD 的 `cicd
 
 ---
 
+**演进注**（2026-08-03 据 session 历史核实）：(1) summary 时序曾不对称（CICD 在 batch 前、AI 在 batch 后），5-20~21 方案A 已对齐（`CICDSummaryGenerationAgent` 后置 batch 用 tool use 读全量），当前两引擎 summary 都在 batch 后。(2) batch 分批策略已收敛（CICD 07-01 引入 tiktoken 向 AI 的 token 方案对齐）。(3) 6-24『对齐健壮一方』的健壮方因维度而异（retry 维度 CICD 健壮、check 维度 AI 健壮、trace 维度 CICD 健壮），非固定某一引擎。(4) 共用骨架起源 4-19（b9d640e6）：AI 设计为 CICD 同构流水线，但 4-19 即有意差异化（stage 功能域 / token 分批 / 异构数据源）。(5) mermaid 调用图点击跳转交互 AI 有、CICD 架构图无（未来 CICD 架构图交互增强方向）。详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五。
+
 ## 四、Agent 设计规范
 
 ### 4.1 BaseAgent 模板

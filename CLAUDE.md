@@ -69,6 +69,7 @@ RunnableParallel(...)        # 应通过 parallel_execute 包装
 - Agent 返回必须是 state 超集：`return {**state, "new_field": value}`，不能删除字段
 - **CICD 链路**：`cicd_assembled_data` 是唯一结构化真相源，`cicd_retry_result` 是唯一重试决策对象，`merged_response` 仅用于展示/调试
 - **AI 链路**：`ai_assembled_data` 是唯一结构化真相源，`ai_retry_result` 是唯一重试决策对象（与 CICD 对应；双引擎共用骨架但 core 不对称，见下）
+- **覆盖率校验**：item / workflow 覆盖率检查统一 100%（含 reviewer 校验），不允许 30%/70%/80% 等分歧阈值（session 3ae0bfbf line3940 决策）
 - **并行节点输出约定**：`cicd` / `ai` 节点只回写自有字段（`cicd_*` / `ai_*`）+ `errors`，**不得展开 `**state`**，否则并行同时写同一 key 触发 `InvalidUpdateError`
 
 ### 禁止事项速查
