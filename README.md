@@ -12,7 +12,7 @@
 - **AI 工程化分析**：扫描项目的 AI Agent / Skill / 工具配置，评估 AI 工程化成熟度，按「阶段→域」两层结构生成报告
 - **智能报告生成**：生成 Markdown 和交互式 HTML 报告（CICD + AI 双页签），包含架构图、阶段分析、脚本索引、AI 配置评估等
 - **项目对比**：使用 LLM 对多个项目的 CI/CD 架构进行智能对比分析
-- **持久化存储**：支持项目版本管理和历史记录
+- **持久化存储**：支持项目版本管理（版本号数值序排序、latest 软链，Windows copytree 降级）和历史记录
 - **交互式 CLI**：友好的命令行界面，输入 `/` 显示命令列表
 - **可扩展架构**：基于 LangGraph 的 Agent 编排框架，CICD/AI 双引擎对称镜像设计，便于扩展
 
@@ -49,7 +49,10 @@ src/evaluator/
 │   ├── ai/                 # AI 子 Agent + AIOrchestrator（与 cicd 对称）
 │   ├── handlers/           # 11 个命令处理 Agent
 │   └── ...
-├── state.py / config.py / llm.py
+├── state.py / config.py     # 统一状态定义（EvaluatorState，145 字段全 reducer）/ 全局配置
+├── llm/                     # LLM 客户端（client.py）+ LangSmith trace（tracing.py）
+├── fix/                     # 报告幻觉修复（coordinator / strategy / models）
+├── utils/                   # 统一并发（concurrency.py）/ prompt 工具（prompt_utils.py）
 ├── cli/                # CLI 前端
 │   └── app.py
 └── skills/            # 技能模块

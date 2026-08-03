@@ -16,11 +16,26 @@
 
 ## 特性交付范式（硬规则）
 
-任何特性诉求（新 Agent / 新功能 / 改现有代码 / 修 bug / 重构）→ **必须先走 `feature-pipeline` skill**，不许直接动手写码。流程：分流 → 复用检查 → 方案 → 独立评审（`design-reviewer`）→ 实施（`implementer`）→ 自验外部终态（`verify-eval-agent`，四层含全量黑盒门）→ 对称检查 → 独立 review（`code-reviewer`）→ 文档同源 → 提交。纯文案/配置/typo 走轻量路径。
+任何特性诉求（新 Agent / 新功能 / 改现有代码 / 修 bug / 重构）→ 必须走范式，不许直接动手写码。纯文案/配置/typo 走轻量路径（改 → 验证 L1+L2+L3 → 提交）。
 
-**防蔓延护栏**：改动高风险模块会被 PreToolUse hook 拦截——防止"改小问题连累高风险模块致整个项目瘫痪"。高风险清单（**以 `.claude/hooks/guard_high_risk.py` 的 `HIGH_RISK_FILES`/`HIGH_RISK_DIRS` 为权威**）：`state.py` / `core/graphs/main_graph.py` / `agents/base_agent.py` / `core/routes.py` / `utils/concurrency.py` / `config.py` / `cli/app.py` / `storage/manager.py` / `storage/models.py` / `llm/client.py` / `llm/tracing.py` / `core/interrupt.py` / `skills/ci_analyzer` / `skills/ai_analyzer`。需改动时：走完范式评审 + 用户确认后，用 `python .claude/hooks/debug_override.py` 开临时 override（带 TTL，自动过期），改完 `... debug_override.py clear`。
+**载体原则（重要）**：本项目环境里 `.claude/skills/` 与 `.claude/agents/` **不被自动发现**（CC 限制，已实测），故范式**不依赖它们被注册**。skill/agent 文件作为**文档**被读取后贴给**派生型 subagent**（`Agent(subagent_type="general-purpose")` + Read 角色文件）；流程编排靠 **workflow 脚本**（`Workflow(scriptPath=...)`）；确定性兜底靠 **hook**。
 
-开工前先扫 `docs/pitfalls.md`。
+### session 段（你在环）
+1. **分流**：type(feature/bugfix/refactor) + scope + risk + needs_symmetry。high-risk 或不明 → 给用户确认。
+2. **复用检查**：扫 `agents/`/`skills/`/`fix/` + `docs/reviewer-reporter-refactor-design.md`。
+3. **列方案**：3-4 候选 + 代价 + 推荐。
+4. **独立评审**：派 design-reviewer——`Agent(subagent_type="general-purpose", prompt="Read .claude/agents/design-reviewer.md 作为角色指令；评审：<方案>")`。逐条处理评审意见（采纳改/不采纳给理由）。
+5. **外部符号核对**：涉及 LangGraph/LangChain/Pydantic API → 真环境核对，核对前标 UNVERIFIED。
+6. **写实施文档**并落盘 `docs/specs/<feature>.md`（精确到 Agent/state/节点/测试边界）。
+
+### 触发确定性核心段
+实施文档就绪后，执行 `Workflow(scriptPath=".claude/workflows/implement-verify-review.wf.js", args={spec_doc:"<实施文档内容>", feature:"<特性>", type:"<类型>", spec_id:"<id>"})`。该 workflow 确定性编排：implementer 实现 → 验证四层（while 循环直到黑盒门过，≤3 次）→ code-reviewer 独立 review → doc-sync（review 报告落盘 `docs/reviews/<id>.md`）。验证不过退回人工。
+
+### 护栏（hook 确定性兜底）
+- **高风险防蔓延**：改动高风险模块（清单以 `.claude/hooks/guard_high_risk.py` 的 `HIGH_RISK_FILES`/`HIGH_RISK_DIRS` 为权威：`state.py` / `main_graph.py` / `base_agent.py` / `routes.py` / `concurrency.py` / `config.py` / `cli/app.py` / `storage/` / `llm/` / `core/interrupt.py` / `skills/ci_analyzer` / `skills/ai_analyzer`）会被 PreToolUse 拦截。需改动时：走完评审 + 用户确认后 `python .claude/hooks/debug_override.py`（带 TTL），改完 `... clear`。
+- **commit 产出契约门**：提交含 `src/` 代码的 commit 时，PreToolUse hook 检查产出齐全（`docs/specs/` + 测试证据 + `docs/reviews/`），缺则拦——给流程遵循兜底。
+
+开工前扫 `docs/pitfalls.md`。
 
 ---
 
@@ -45,6 +60,8 @@ results = parallel_execute([lambda: task1(), lambda: task2()], max_concurrent=4)
 ThreadPoolExecutor(...)      # 无法关联 LangSmith trace
 RunnableParallel(...)        # 应通过 parallel_execute 包装
 ```
+
+> **已知例外**：`core/background.py` 后台智能链（Storage / Recommendation / Reflection）仍用 `ThreadPoolExecutor`，是本条「禁止 ThreadPoolExecutor」的**唯一在用例外**，经 `parent_run_id` 手动关联 LangSmith trace 缓解。列为待优化项，最终迁 `asyncio` / `arun`（见 [docs/ROADMAP.md](./docs/ROADMAP.md) 待优化）。新增并发代码不得再引入 ThreadPoolExecutor。
 
 ### 状态约束
 
@@ -78,7 +95,7 @@ RunnableParallel(...)        # 应通过 parallel_execute 包装
 
 | 文件 | 作用 |
 |------|------|
-| `src/evaluator/state.py` | 统一状态定义（EvaluatorState，100+ 字段） |
+| `src/evaluator/state.py` | 统一状态定义（EvaluatorState，145 个 Annotated reducer 字段） |
 | `src/evaluator/config.py` | 全局配置（从环境变量读取） |
 | `src/evaluator/agents/base_agent.py` | Agent 基类，定义 `safe_run()` |
 | `src/evaluator/core/graphs/main_graph.py` | 主工作流图 + CICD/AI Wrapper Sub-Graph |
@@ -158,7 +175,7 @@ class MyAgent(BaseAgent):
 
 - 所有 Agent 通过 `safe_run()` 统一 trace 入口
 - `run()` 方法**不**添加 `@traceable()` 装饰器（避免双重 trace）
-- 所有 Agent 自动包含扩展版 metadata（19 字段：agent/category/project/intent/CI-CD 信息/重试/错误警告/存储等）；`EVAL_TRACE_DEBUG=true` 时额外含 inputs/outputs
+- 所有 Agent 自动包含扩展版 metadata（21 个基础字段：agent 名/类别、project 信息、执行上下文、CI-CD 信息、重试、错误/警告、存储等，见 `base_agent._collect_metadata`）；`EVAL_TRACE_DEBUG=true` 时额外含 inputs/outputs/dependencies/state_keys（共 25 字段）
 - 禁止直接调用 `run()`、禁止 `ThreadPoolExecutor`
 
 **验证清单**（开发新 Agent 时）：[ ] 继承 BaseAgent  [ ] `run()` 无 `@traceable()`  [ ] 通过 `safe_run()` 调用  [ ] LangSmith 能看到完整 trace 链路
@@ -231,3 +248,5 @@ mypy src/              # 类型检查
 - [ARCHITECTURE.md](./ARCHITECTURE.md) - 架构设计 + Agent 全量清单 + 状态字段
 - [README.md](./README.md) - 使用说明 + 配置项
 - [CHANGELOG.md](./CHANGELOG.md) - 更新日志
+- [docs/ROADMAP.md](./docs/ROADMAP.md) - 能力演进路线图（已实现 / 待优化 / 未来演进）
+- [docs/handoff.md](./docs/handoff.md) - 会话交接（活文档，session 起手读）

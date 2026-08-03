@@ -1,6 +1,8 @@
 # Reviewer/Reporter 公共模块提炼设计
 
 > **状态**：待实施。AI 分析功能已交付，但本「公共模块提炼」重构（约 1610 行迁入 `common/`）截至 2026-06 仍未落地（仓库无 `common/` 模块），可择期实施。
+>
+> **2026-08-03 复核**：确认仍未落地——`src/evaluator/common/` 不存在；`FixExecutor` 仍在 `fix/strategy.py:120-164`（未迁 `common/fix/executor.py`）；`BidirectionalValidator`/`ReviewPolicy`/`MarkdownRenderer`/`HtmlPageBuilder` 均未抽取。本文档为**设计性质**，非已交付能力，阅读时勿误认为代码已如此组织。
 > **背景**：基于对 reviewer_agent.py / reporter_agent.py / fix/ 目录的深度分析，识别出约 1,610 行可提炼的公共模块。当前暂不实施，原因是改动风险较高，优先保证 AI 分析功能的交付。
 
 ---

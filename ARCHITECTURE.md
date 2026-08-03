@@ -63,8 +63,8 @@ results = parallel_execute(tasks, max_concurrent=4)
 | **智能 Agent** | 异步增强（相似检索/建议/反思） | StorageAgent, RecommendationAgent, ReflectionAgent |
 | **处理 Agent** | 处理简单命令 | 11 个 HandlerAgent |
 | **验证 Agent** | 错误处理、状态验证 | ErrorHandlerAgent, StateValidationAgent |
-| **CICD 子 Agent** | CI/CD 分析子任务（11 个 + 编排器） | DataExtractionAgent 等 |
-| **AI 子 Agent** | AI 分析子任务（13 个 + 编排器，与 CICD 对称） | AIDataExtractionAgent 等 |
+| **CICD 子 Agent** | CI/CD 分析子任务（13 个 Agent 类 + 编排器，编译为 11 个图功能节点 + retry/fail_finalize） | DataExtractionAgent / LLMMultiRoundAgent / LLMBatchAgent / QualityCheckAgent 等 |
+| **AI 子 Agent** | AI 分析子任务（13 个 Agent 类 + 编排器） | AIDataExtractionAgent / AILLMBatchAgent / AIQualityCheckAgent 等 |
 
 ---
 
@@ -140,7 +140,7 @@ flowchart TD
         MG --> QC
     end
 
-    RT["⑥ RetryHandling · 选择性重试<br/>CICD 5模式 / AI selective_batch(只补缺失item)<br/>配额递减 + hint 注入"]
+    RT["⑥ RetryHandling · 重试决策<br/>CICD 计算 5 种 retry_mode/entry_stage（子图内总回 multi_round，选择性待 #5 落地）<br/>AI selective_batch(只补缺失item) 已生效<br/>配额递减 + hint 注入"]
     OUT(["StageOrganization → Summary → Report"])
 
     S1 --> S2
@@ -231,7 +231,7 @@ extract → plan → [multi_round → multi_round_check] → [batch_input_build 
 - `organize`：StageOrganizationAgent 按 `section_assignment_result` 重组阶段。
 - `report`：ReportGenerationAgent 基于 `report_artifacts` 渲染 Markdown。
 
-> 内部还有 `BatchInputBuildAgent`（构建多轮→分批输入契约）、`MultiRoundCheckAgent`（多轮质量校验），未在 `agents/__init__.py` 导出但由 orchestrator 内部使用，与 AI 侧对称。
+> 内部还有 `MultiRoundCheckAgent`（多轮质量校验，在 `cicd/__init__.py` 已导出，顶层 `agents/__init__.py` 未导出）。CICD 的「多轮→分批输入契约」构建逻辑**内联在 orchestrator**（无独立 `BatchInputBuildAgent` 文件）；AI 侧有独立的 `AIBatchInputBuildAgent`——**此处双引擎不完全对称**。
 
 #### 结构化真相源与契约（CICD）
 
@@ -325,14 +325,14 @@ class MyAgent(BaseAgent):
 |-------|------|---------|
 | DataExtractionAgent | 提取 CI/CD 配置 | ci_data, ci_data_path, workflow_count, strategy |
 | AnalysisPlanningAgent | 决定多轮/分批策略 | strategy, prompts, prompt_strategy |
-| LLMInvocationAgent | LLM 调用入口 | llm_responses |
+| LLMInvocationAgent | LLM 调用**基类**（非活动图节点，被 LLMMultiRound/LLMBatch 继承；子图节点是 `invoke_multi_round` + `invoke_batch`） | llm_responses |
 | LLMMultiRoundAgent | 多轮分析（骨架） | cicd_rounds_data, _parsed_main_data, _round_responses, key_configs |
 | LLMBatchAgent | 分批分析（明细） | cicd_batch_outputs_data, workflow_details_data, script_analysis_data, llm_responses |
 | BatchInputBuildAgent（内部） | 构建分批输入契约 | batch_input_context, cicd_stage_mapping_data |
 | MultiRoundCheckAgent（内部） | 多轮质量校验 | validation_result |
 | ResultMergingAgent | 组装结构化真相源 | merged_response |
 | QualityCheckAgent | 双层校验 | validation_result, architecture_json_path |
-| RetryHandlingAgent | 生成重试决策 | merged_response, cicd_retry_count |
+| RetryHandlingAgent | 生成重试决策对象 `cicd_retry_result` | cicd_retry_result, cicd_retry_count |
 | StageOrganizationAgent | 阶段重组 | merged_response |
 | CICDSummaryGenerationAgent | 评分与建议 | cicd_assembled_data, analysis_summary, cicd_analysis |
 | ReportGenerationAgent | Markdown 报告 | cicd_report_md |
@@ -400,7 +400,7 @@ IntentParserAgent → OrchestratorAgent ──(route_intent)──┐
 
 ## 六、状态设计
 
-`EvaluatorState`（`state.py`，100+ 字段，全部声明 reducer）。字段按分组：
+`EvaluatorState`（`state.py`，145 个 Annotated reducer 字段）。字段按分组：
 
 | 分组 | 主要字段 |
 |------|---------|
@@ -463,17 +463,20 @@ src/evaluator/
 │   ├── graphs/main_graph.py     # 主图 + CICD/AI Wrapper Sub-Graph
 │   ├── routes.py                # 路由函数
 │   ├── interrupt.py             # 中断控制
-│   └── background.py            # 后台任务
+│   └── background.py            # 后台任务（智能链，仍用 ThreadPoolExecutor，待迁 asyncio）
 ├── agents/
-│   ├── base_agent.py            # Agent 基类（safe_run）
-│   ├── ai_agent.py / cicd_agent.py / reviewer_agent.py / reporter_agent.py ...
-│   ├── cicd/                    # CICD 子 Agent + CICDOrchestrator
-│   ├── ai/                      # AI 子 Agent + AIOrchestrator（与 cicd/ 对称）
+│   ├── base_agent.py            # Agent 基类（safe_run + 21 字段 metadata）
+│   ├── ai_agent.py / cicd_agent.py / reviewer_agent.py / reporter_agent.py / compare_agent.py ...
+│   ├── cicd/                    # CICD 子 Agent（13 类）+ CICDOrchestrator
+│   ├── ai/                      # AI 子 Agent（13 类）+ AIOrchestrator
 │   └── handlers/                # 11 个 Handler
+├── fix/                         # 报告幻觉修复（coordinator/strategy/models，FixCoordinator 经 report_fix_apply 接入）
+├── llm/                         # LLM 客户端（client.py）+ LangSmith trace（tracing.py）
 ├── skills/
 │   ├── ci_analyzer/             # CI/CD 数据提取技能
 │   └── ai_analyzer/             # AI 配置提取技能
-├── state.py / config.py / llm.py
+├── utils/                       # 并发工具 parallel_execute（concurrency.py）/ prompt 工具（prompt_utils.py）
+├── state.py / config.py         # 统一状态（145 字段）/ 全局配置
 └── cli/app.py                   # CLI 入口
 src/storage/manager.py           # StorageManager
 ```
@@ -491,7 +494,7 @@ src/storage/manager.py           # StorageManager
 
 | 版本 | 日期 | 变更内容 |
 |------|------|---------|
-| 3.0.0 | 2026-06-29 | 双引擎架构（CICD + AI）；CICD/AI 对称 Wrapper Sub-Graph；并行安全（选择性字段提取 + keep_last）；Reviewer 双检查与独立重试；状态字段扩展至 100+；Agent 清单迁入本文档 |
+| 3.0.0 | 2026-06-29 | 双引擎架构（CICD + AI）；CICD/AI 对称 Wrapper Sub-Graph；并行安全（选择性字段提取 + keep_last）；Reviewer 双检查与独立重试；状态字段扩展至 145 个 Annotated reducer 字段；Agent 清单迁入本文档 |
 | 2.4.0 | 2026-04-19 | 补充 11 个 handler agents、build_batch_input 节点，更新路由表 |
 | 2.3.x | 2026-04 | 触发条件修复、无效连接清理、Agent 详细说明 |
 | 2.1.0 | 2026-03-21 | CLI 统一 LangGraph 工作流 |
@@ -517,3 +520,5 @@ src/storage/manager.py           # StorageManager
 - [CLAUDE.md](./CLAUDE.md) - 开发规范（Claude Code 自动加载）
 - [README.md](./README.md) - 使用说明
 - [CHANGELOG.md](./CHANGELOG.md) - 更新日志
+- [docs/ROADMAP.md](./docs/ROADMAP.md) - 能力演进路线图（已实现 / 待优化 / 未来演进）
+- [docs/handoff.md](./docs/handoff.md) - 会话交接（活文档）

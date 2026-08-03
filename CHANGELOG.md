@@ -45,8 +45,8 @@
 - `/compare A B`（省略 `--type`）默认 `both`，不再报错；cicd-only 用户需显式 `--type cicd`
 - `--version-a v1` 支持前缀简写（原仅精确匹配）
 
-### 🔴 待修 blocker（review 指出）
-- **both 模式双重 `save_comparison`**：`_run_cicd_compare`(`:268`) 与 `_run_ai_compare`(`:406`) 各自落盘生成独立 `comparison_id`/目录，both 模式下 AI 报告成为孤儿（`comparison_dir` 继承自 CICD 侧，AI 的 `compare.html/md` 不可达）。建议 both 模式合并 `comparison_result` 后只 `save_comparison` 一次。
+### ✅ both 模式报告孤儿（同窗口已修）
+- review 指出的 both 模式双重 `save_comparison` 导致 AI 报告孤儿问题，**已在同窗口 commit `57b2aee` 修复**：`compare_agent.py` 引入 `_persist` 参数，`_run_both_compare` 两次子对比均 `_persist=False` 不落盘，合并后单次 `save_comparison`（`:505`）。详见 `docs/pitfalls.md` both 条目（已标【已修复】）。
 
 ## 2026-07-02 — AI 工程化对比对齐 CICD（/compare --type ai/both 补全）
 
@@ -72,6 +72,15 @@
 ### ⚠️ 行为变化
 - `/compare --type ai` 输出由纯文本摘要变为完整 MD + HTML 报告（评分维度表 + 结构健康度表 + 配置差异 + 改进建议）
 - `ComparisonResult` 新增 4 个可选字段，向后兼容（CICD 模式为 None / 默认值）
+
+## 2026-07-02 — 版本目录数值序排序 + latest 解析认 copytree 实体目录（`7177c5f`）
+
+### 🎯 改动
+- **版本号字典序 bug**：`v9` > `v104`（字典序 `'9' > '1'`）导致最新版本解析错误。`storage/manager.py` 版本排序改为**数值序**（按 `v` 后的数值比较），`v9 < v104`。
+- **latest 解析认 copytree 实体目录**：Windows 无原生 symlink，latest 用 `copytree` 降级复制；解析 latest 时识别 copytree 实体目录（而非只认 symlink），避免 Windows 下 latest 失效。
+
+### 🧪 验证
+- L2 单测：`tests/storage/test_version_dir_prefix.py`（前缀匹配 + 数值序）
 
 ## 2026-07-01 — LLM 工程化健壮性（tiktoken 精确计数 + 429 限流处理）
 
@@ -101,6 +110,26 @@
 - 退避由线性 `base*10*(attempt+1)` 改指数 `base*2^attempt` + 尊重 `retry_after`
 - **reviewer `_extract_jobs_by_llm` 重试次数由 `config.max_retries`(3) 迁到 `config.llm_max_retries`(5)**
 - 4xx(400/401/403/404/422) 不再重试，直接失败（避免对鉴权/参数错误浪费 quota）
+
+### 🧹 #8/#9/#10 AI harness 对齐（`f4af4f1`，轻量路径）
+- **#8 AI tool 超时统一**：AI tool use 超时由 `config.llm_call_timeout`(600s) 改读 `config.batch_tool_use_timeout`(300s)，与 CICD 对齐。
+- **#9 删死代码**：移除 AI 遗留的 `TOOL_DEFINITIONS` dict + `_call_llm_with_tools` + `_execute_tool` 旧路径（当前激活的是 `AIToolkit` + `chat_with_tools_limited`）。
+- **#10 max_attempts 配置化**：AI `max_attempts` 硬编码 2 改读 `config.max_retries`（默认 3），与 CICD 一致。
+
+## 2026-06-30 — 开发范式接入 + 文档/工程基建
+
+> 范式接入是项目流程基线的里程碑（feature-pipeline + 评审/实施/审查 + 高风险 hook + 活文档）。
+
+### 🎯 改动
+- **接入特性交付范式**（`12b117e`）：`feature-pipeline` skill（分流→复用→方案→评审→外部符号核对→实施文档）+ `verify-eval-agent` 四层黑盒门 + `design-reviewer`/`implementer`/`code-reviewer` 角色 + 高风险守护 hook（`guard_high_risk.py`）+ commit 产出契约门（`guard_contract.py`）
+- **会话交接活文档**（`a144db0`）：新增 `docs/handoff.md`（高频更新：session 起手读 / 结束更新，只记当下状态不写长期 history）
+- **文档与代码不符修正**（`c4e74a2`）：修正 README 漏 `cicd/` 子目录、ReporterAgent 虚构 `workflow_details.json` 等事实性错误
+- **根目录梳理**（`5f2bbb3`）：移除临时产物、归类测试与脚本；删除 3 个已落地的历史设计文档（`a3b62cd`，一次性过程文档清理偏好）
+- **Studio 指南迁移**（`80f304c`）：LangGraph Studio 指南迁 `docs/langgraph-studio-guideline.md`
+- 修复 `start-langgraph.ps1` 移动到 `scripts/` 后路径失效（`d298fad`）
+
+### 📌 定位
+本日起，所有特性诉求走范式（CLAUDE.md 已沉淀为硬规则）；纯文案/配置/typo 走轻量路径。
 
 ## 2026-06-29 — CICD + AI 双引擎架构里程碑
 
@@ -141,6 +170,34 @@
 - `AGENTS.md` 删除，开发规范并入 `CLAUDE.md`（Claude Code 自动加载），Agent 清单迁入 `ARCHITECTURE.md`
 - `ARCHITECTURE.md` 重构重写为 v3.0.0 双引擎架构
 - `README.md` 同步双引擎功能、配置、输出产物
+
+## 2026-04 — CI/CD 报告质量与可观测性攻坚（CHANGELOG 补录）
+
+> CHANGELOG 此前从 2026-03-23 直接跳到 2026-06-29，4 月整段空白。本段据 git log（4-19 ~ 4-29 共 16 个提交）补录。4-07 ~ 4-17 为少 git 提交的**设计探索期**（详见 session-archive），核心价值在真相源契约 / HITL 拆分 / Studio 边界等决策由来，已沉淀进 2026-06-29 双引擎里程碑条目与 CLAUDE.md 约束，不逐条补提交。
+
+### 🔧 触发层与调用关系
+- `28f4770`(04-29) 修复 connections 清空 + 补全 workflow→workflow 依赖 + HTML 交互优化
+- `47b1977`(04-21) 触发层连接清理 / workflow 依赖补全（详见 session 024/029）
+
+### 📊 报告质量
+- `c79d54e`(04-28) 修复报告生成中关键架构信息丢失和格式简化问题
+- `0aa227b`(04-28) 修复附录提取时 fenced code block 内 `##` 被误判为章节边界
+- `c6b740f`(04-28) 将 Round 5 findings 数据纳入 QualityCheck 校验范围
+- `2db8c01`(04-29) 取消 weak_analysis 校验 + 强化步骤格式规范
+- `db7cba8`(04-27) 修复 weak_analysis 误报，优化步骤覆盖率日志
+
+### ⚙️ 配置与可观测性
+- `524ce4e`(04-28) 增加可配置的 opencode User-Agent 注入
+- `5708e97`(04-27) 增加 SSL 证书验证配置项（`EVAL_LLM_SSL_VERIFY`）
+- `9f5dfd4`(04-27) 移除 LLM 配置硬编码默认值并增加 SSL 证书验证支持
+- `13f2f5e`(04-27) 补充 `LLM_PROVIDER` 必填配置项到 env.example
+
+### 🐛 稳定性
+- `3e6e657`(04-27) 修复 Ctrl+C 后续命令崩溃问题（中断机制）
+
+### 📚 流程
+- `bb17a92`(04-27) 在 CLAUDE.md 增加「代码修改后必须本地提交」规范——**当前 commit 契约硬规则的由来**
+- `7a23b67` / `b90dd4b`(04-19) 文档修正（ARCHITECTURE 版本表记 2.4.0 = 2026-04-19，补 11 handler / build_batch_input 节点）
 
 ## 2026-03-23
 

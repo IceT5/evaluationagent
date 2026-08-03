@@ -13,17 +13,24 @@
 
 ---
 
-## langsmith env 读取带 lru_cache，环境变量"先查后设"会静默失效
+## CICD retry 多源触发链——MultiRoundCheck 失败经 validation_result 桥接，非独立分支
+- **症状**：审 CICD retry 时以为「MultiRoundCheck 失败在 `_build_retry_result` 没有独立 if 分支 = 盲区 = 失败不重试」，据此草拟 spec 要在最前面加 `multi_round_check` 第一优先级分支。
+- **根因**：误判。MultiRoundCheck 失败**不是**靠 `multi_round_check_result` 字段直接进 retry 决策，而是 `MultiRoundCheckAgent.run` 失败时**同时写三个字段**：`multi_round_check_result.status=failed` + `validation_result={needs_retry:True, failure_scope:"multi_round"}` + `cicd_failure_data`（`multi_round_check_agent.py:76-89`）。`_build_retry_result` 的 `elif validation_result.needs_retry` 分支（`retry_handling_agent.py:130-145`）消费 `failure_scope=="multi_round"` → 设 `retry_mode=rerun_multi_round`、`requested=True`。故失败 **IS** 触发重试，「盲区」不成立。
+- **修法/教训**：写或审 retry 决策时，先 grep 上游 Agent **写了哪些触发字段**，确认 retry_handling 是直接读还是经桥接字段间接读，勿见到「无独立分支」就判盲区。若强加重复分支，会与既有桥接语义重叠、`trigger_source` 漂移。CICD retry 真正缺的不是「触发」而是「`retry_entry_stage` 粒度路由子图内不生效」（harness #5）。
+- **ref**：`multi_round_check_agent.py:76-89`；`retry_handling_agent.py:130-145`；`docs/specs/fix-cicd-retry-multi-round-blindspot.md`（前提错误的 spec，已加复核注）
+
+## langsmith env 读取带 lru_cache，环境变量“先查后设”会静默失效
 - **症状**：`tracing.py` 的 `_apply_default_hide_io()` 已执行并设了 `LANGSMITH_HIDE_INPUTS=true`，但 `langchain_core` 全局 cached client 的 `_hide_inputs` 仍为 `False`——OOM 防护静默失效，无任何报错。
 - **根因**：`langsmith` 的 `ls_utils.get_env_var('HIDE_INPUTS')` 带 `@functools.lru_cache(maxsize=100)`。若该 key 在 `_apply_default_hide_io()` 设值**之前**被任何代码查询过（首次查询读到 None 被缓存），之后再把环境变量设为 `true` 也不会重新读，Client 的 hide 默认值永远是缓存里那份 None/False。
 - **修法/教训**：依赖"import 时设 langsmith 环境变量"的防护（如 `LANGSMITH_HIDE_INPUTS/OUTPUTS`）时，不仅要早于 Client 首次创建，更要**早于任何 `get_env_var('HIDE_INPUTS')` 查询**。当前 codebase 导入图无此提前查询（防护正常生效），但属于隐式脆弱性。未来若新增早期 langsmith env 查询（如 conftest、env printer、启动时诊断打印），必须确认其晚于 `evaluator.llm` 导入；或主动调 `langsmith.utils.get_env_var.cache_clear()` 消除对导入顺序的依赖。debug 时直接 assert `get_client()._hide_inputs is True` 验证真生效。
 - **ref**：`src/evaluator/llm/tracing.py` `_apply_default_hide_io()`；spec `docs/specs/fix-langsmith-trace-oom.md` §7；review `docs/reviews/fix-langsmith-trace-oom.md`
 
-## both 模式组合时各子路径各自落盘，产生报告孤儿
+## both 模式组合时各子路径各自落盘，产生报告孤儿【已修复 2026-07-02】
 - **症状**：`/compare A B --type both` 跑完，`comparison_dir` 指向 CICD 的对比目录，但 AI 的 `compare.html/md` 找不到、终端也不链接。
 - **根因**：组合型逻辑（`_run_both_compare`）先后调用 `_run_cicd_compare` + `_run_ai_compare`，两者各自 `storage.save_comparison(...)` → 各生成独立 `comparison_id` 与 `comparisons/<id>/` 目录。返回的 `comparison_dir` 继承自 CICD 结果（`**cicd_result`），AI 那份落盘在另一个 id 下，永不展示、不链接。违反单一真相源 / 单一报告产物精神。
 - **修法/教训**：组合路径不要让被组合的子路径各自落盘。应合并成一个 `comparison_result` 后**只 `save_comparison` 一次**（或把 save 逻辑抽成内部方法由组合者复用单一 id）。新写组合分支时先问：每个子路径会不会各自写盘？组合返回的 id/dir 是否覆盖了所有产物？
-- **ref**：`compare_agent.py` `_run_both_compare` / `_run_cicd_compare`(`:268`) / `_run_ai_compare`(`:406`)；review `docs/reviews/compare-cli-fixes.md` blocker
+- **当前实现（已修）**：`compare_agent.py` 引入 `_persist` 参数（`:141`/`:318`），`_run_both_compare` 两次子对比均 `_persist=False`（不落盘），合并 md/html 后 `:505` 单次 `save_comparison`，孤儿问题不再存在。commit `57b2aee`。
+- **ref**：`compare_agent.py` `_run_both_compare` / `_run_cicd_compare` / `_run_ai_compare`；review `docs/reviews/compare-cli-fixes.md`
 
 ## 从 merged_response 反向提取结构化事实
 - **症状**：报告/重试/路由逻辑基于错误事实，难复现，偶发。
