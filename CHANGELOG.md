@@ -1,5 +1,17 @@
 # Changelog - 更新日志
 
+## 2026-08-04 — CICD retry max_retries=0 早耗尽修复（retry 机制失灵根因）
+
+> spec `docs/specs/fix-cicd-retry-max-retries-zero.md`，bugfix，scope `retry_handling_agent.py` / `reviewer_agent.py` / `state.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **根因**：`state.max_retries`（`Annotated[int, keep_last]`）从未被 cli initial_state 写入 → LangGraph int channel 表现为 0；`retry_handling_agent.py` 与 `reviewer_agent.py:915` 用 `state.get("max_retries", 3)` 读到 0（dict.get 对"键存在、值=0"返回 0 不用 default）→ CICD retry 首次失败 `attempt=1 > 0` 即耗尽（"重试耗尽 (1 次)"）+ reviewer 永远 `0>=0` 强制 pass。**CICD retry 从未真正工作过**（session a27ff88e 搁置两年未解，本 session 用最小图复现闭环）。
+- **修复**：两处改读 `config.max_retries if config and HAS_CONFIG else 3`（对齐 AI 侧 `ai_retry_handling_agent.py:37`）；`state.py:186` max_retries 字段加死字段警示注释防回退。
+- **回归测试**：`tests/test_cicd_retry_max_retries.py`（L1 单测 + L4 图级 retry 循环），3 用例全过。
+
+### ⚠️ 行为变化
+- CICD retry 现真实消耗 `config.max_retries`=3 次配额（**覆盖率类失败 LLM 成本 ×3**），而非此前 1 次即退。属 config 预期行为，非 bug。
+
 ## 2026-08-04 — CICD Phase B Tool Use 补证未进入最终报告修复（LLMBatchAgent 丢补证）
 
 > spec `docs/specs/fix-cicd-tooluse-supplement-missing.md`，bugfix，scope `src/evaluator/agents/cicd/llm_invocation_agent.py`。独立 review verdict=pass。

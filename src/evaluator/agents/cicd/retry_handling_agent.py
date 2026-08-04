@@ -5,6 +5,13 @@ from typing import Optional, Dict, Any, List
 
 from evaluator.agents.base_agent import BaseAgent, AgentMeta
 
+try:
+    from evaluator.config import config
+    HAS_CONFIG = True
+except ImportError:
+    HAS_CONFIG = False
+    config = None
+
 
 class RetryHandlingAgent(BaseAgent):
     """重试处理Agent
@@ -169,7 +176,9 @@ class RetryHandlingAgent(BaseAgent):
                 retry_mode = "rerun_multi_round"
 
         current_attempt_count = state.get("cicd_retry_count", 0)
-        max_attempts = state.get("max_retries", 3)
+        # 直接读 config.max_retries：state.max_retries 是从未被写入的死字段（恒为 channel 初始值），
+        # state.get("max_retries", 3) 会读到 0 而非 default 3，导致首次失败即 exhausted（历史 bug）
+        max_attempts = config.max_retries if config and HAS_CONFIG else 3
         attempt_count = current_attempt_count + 1 if requested else current_attempt_count
         exhausted = requested and attempt_count > max_attempts
 

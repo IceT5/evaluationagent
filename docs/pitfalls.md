@@ -5,6 +5,15 @@
 
 ---
 
+## LangGraph state 字段从未被写入时读作 0，state.get("k", default) 静默返回 0（CICD retry max_retries 早耗尽根因）【已修复 2026-08-04】
+- **症状**：`/analyze` 大体量项目（如 pytorch）时 MultiRoundCheck 失败后 CICD retry **只跑 1 次**就退出（"[FAIL] CICDAnalysis: check 重试耗尽 (1 次)，退出子图"），不生成报告；reviewer 永远强制 pass（不触发 fix/retry）。CICD retry 多版本"从未真正工作过"。**纯静默失效**：无报错、无异常、无 TypeError。
+- **根因**：`state.max_retries`（`state.py:186`，`Annotated[int, keep_last]`）是 LangGraph int channel，但 cli `initial_state`（`cli/app.py` ~15 处）**从不写入它**（`grep -rn '"max_retries"\s*:' src/evaluator` 全项目无 dict-literal 写入点，只有声明 + 本地变量赋值）。未赋值的 int channel 在 state dict 中表现为 **0**（机制未核对 LangGraph 源码，标 UNVERIFIED；但行为实测确定——若为 None 则 `1 > None` 抛 TypeError 而崩，实测是 `exhausted=True` 不崩，故值必为数值 0）。`retry_handling_agent.py:172` 与 `reviewer_agent.py:915` 用 `state.get("max_retries", 3)` 读——**`dict.get` 对"键存在、值=0"返回 0，不用默认 3** → retry 首次失败 `1 > 0` 即耗尽；reviewer `0 >= 0` 永远 pass。对照：AI 侧 `ai_retry_handling_agent.py:37`、`orchestrator_agent.py:169/235` 直接读 `config.max_retries`，**无此 bug**。
+- **修法/教训**：业务上限/阈值类常量**直接读 `config`**（`config.max_retries if config else 3`），不要依赖"应该在 initial_state 里被写入的 state 字段"——一旦无人写，channel 初值会让 `state.get(k, default)` 的 default 形同虚设且**无报错**。判断某 state 字段是否真有人写：`grep -rn '"<field>"\s*:' src/evaluator --include="*.py"`（找 dict literal 写入）+ 核 cli initial_state；只读 state.py 声明会被骗。修后 `state.max_retries` 变死字段，应在声明处加注释防回退。**机制层教训**：LangGraph channel 的"未赋值"≠ Python dict 的"键缺失"；对数值类型尤其危险（0 是合法值，既不会被 default 兜住，也不会触发异常，纯静默）。
+- **修复状态**：【已修复 2026-08-04】`retry_handling_agent.py` + `reviewer_agent.py:915` 改读 `config.max_retries if config and HAS_CONFIG else 3`（不再读 state.max_retries 死字段）；`state.py:186` 加死字段警示注释防回退；回归测试 `tests/test_cicd_retry_max_retries.py`（3 用例含图级 retry 循环）全过；code-review verdict=pass。**已知副作用**：CICD retry 现真实消耗 `config.max_retries`=3 次配额（覆盖率类失败 LLM 成本 ×3），属 config 预期行为。
+- **ref**：`state.py:186`；`retry_handling_agent.py:172`；`reviewer_agent.py:915`；`cli/app.py` initial_state；`ai_retry_handling_agent.py:37`（对照：直接读 config 无 bug）；`orchestrator_agent.py:169/235`；spec `docs/specs/fix-cicd-retry-max-retries-zero.md`；review `docs/reviews/fix-cicd-retry-max-retries-zero.md`；实测脚本 `.claude/scripts/verify_retry_no_max.py`
+
+---
+
 ## 子类覆盖 run() 时遗漏迁移父类 run() 的业务逻辑（CICD Phase B 补证丢失）
 - **症状**：CICD 报告（`CI_ARCHITECTURE.md` / `report.html` / `ci_data.json`）的 workflow 章节**完全没有** Phase B tool use 补证，但 `cicd/llm_response.md` 的「## 增量补证（Tool Use）」章节正常存在（补证被生产了却没进报告）。
 - **根因**：拆分 `LLMInvocationAgent → (LLMMultiRoundAgent + LLMBatchAgent)` 时，子类 `LLMBatchAgent` 覆盖了 `run()` 但漏迁父类 `run()` 末尾的 **B4 补证回挂块**（把 `entity_tool_outputs[].incremental_markdown` 写回 `workflow_details_data.workflow_entries[wf].detail_markdown`）。父类 `LLMInvocationAgent.run` 的 B4 逻辑正确，但 `self.invocation` 是 `orchestrator.py` 的孤儿对象、从未 `add_node`，`run()` 永不执行。主图实际走 `LLMBatchAgent.run` → 补证只进了展示用 `merged_response`（`ResultMergingAgent` 独立拼装），没进结构化真相源 `workflow_details_data`，渲染端只读结构化字段 → 报告 0 命中。**静默失效**：无报错、无异常，补证生产日志正常，只是渲染端拿不到。
