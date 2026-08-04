@@ -5,6 +5,14 @@
 
 ---
 
+## 子类覆盖 run() 时遗漏迁移父类 run() 的业务逻辑（CICD Phase B 补证丢失）
+- **症状**：CICD 报告（`CI_ARCHITECTURE.md` / `report.html` / `ci_data.json`）的 workflow 章节**完全没有** Phase B tool use 补证，但 `cicd/llm_response.md` 的「## 增量补证（Tool Use）」章节正常存在（补证被生产了却没进报告）。
+- **根因**：拆分 `LLMInvocationAgent → (LLMMultiRoundAgent + LLMBatchAgent)` 时，子类 `LLMBatchAgent` 覆盖了 `run()` 但漏迁父类 `run()` 末尾的 **B4 补证回挂块**（把 `entity_tool_outputs[].incremental_markdown` 写回 `workflow_details_data.workflow_entries[wf].detail_markdown`）。父类 `LLMInvocationAgent.run` 的 B4 逻辑正确，但 `self.invocation` 是 `orchestrator.py` 的孤儿对象、从未 `add_node`，`run()` 永不执行。主图实际走 `LLMBatchAgent.run` → 补证只进了展示用 `merged_response`（`ResultMergingAgent` 独立拼装），没进结构化真相源 `workflow_details_data`，渲染端只读结构化字段 → 报告 0 命中。**静默失效**：无报错、无异常，补证生产日志正常，只是渲染端拿不到。
+- **修法/教训**：子类覆盖 `run()` 时，必须 **diff 父类 `run()` 的全部业务步骤**，逐一确认迁移或显式调用；不能只迁「主流程」漏掉「回挂/后处理」这类尾部逻辑。grep 字段名（见下条「改 base 层」）抓不到这类 bug——它是**步骤遗漏**不是字段改名。拆分类后用一个最小端到端跑（断言下游结构化字段含父类原产出）做回归，比单测更能暴露此类静默回归。**判断某 Agent 路径是否活跃**：`grep -rn "add_node" src/evaluator/core` 看节点名是否真挂上图；只看类继承链会被孤儿对象误导。
+- **ref**：`llm_invocation_agent.py` `_attach_supplements_to_workflow_details` + `LLMBatchAgent.run` / `LLMInvocationAgent.run`；`orchestrator.py` `self.invocation` 孤儿；spec `docs/specs/fix-cicd-tooluse-supplement-missing.md`；CHANGELOG 2026-08-04
+
+---
+
 ## [模板] 标题
 - **症状**：
 - **根因**：

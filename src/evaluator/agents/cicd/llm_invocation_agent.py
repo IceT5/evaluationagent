@@ -325,6 +325,53 @@ def _clean_incremental_markdown(text: str) -> str:
     return text.strip()
 
 
+def _attach_supplements_to_workflow_details(
+    workflow_details_data: Dict[str, Any],
+    batch_responses: List[Dict[str, Any]],
+) -> Dict[str, int]:
+    """把 Phase B entity_tool_outputs 补证回挂到 workflow_details_data.workflow_entries[wf].detail_markdown。
+
+    遍历 batch_responses（原始，含 entity_tool_outputs），对每个 entity_type=="workflow"
+    的补证，经 _clean_incremental_markdown 清洗后，按 name 匹配 workflow_entries 追加
+    "**补证内容（Tool Use）**" 段落。
+
+    Args:
+        workflow_details_data: 结构化真相源（workflow_entries 须已组装完毕）
+        batch_responses: _hybrid_batch_call 原始返回（每个含 prompt_path + entity_tool_outputs）
+
+    Returns:
+        {"hit": 命中 workflow 数, "miss": 未命中数, "chars": 清洗后总字符数}
+    """
+    entries = workflow_details_data.get("workflow_entries", {})
+    hit = miss = chars = 0
+    for resp in batch_responses or []:
+        # 空防御：batch_tool_use_enabled=false 时无 entity_tool_outputs 键
+        for eto in (resp.get("entity_tool_outputs") or []):
+            if eto.get("entity_type") != "workflow":
+                continue
+            incremental = (eto.get("incremental_markdown") or "").strip()
+            if not incremental:
+                continue
+            wf_name = eto.get("name") or ""
+            if not wf_name:
+                # entity_id 格式为 "workflow:xxx.yml"，name 直接是文件名
+                eid = eto.get("entity_id") or ""
+                wf_name = eid.removeprefix("workflow:") if eid.startswith("workflow:") else eid
+            if not wf_name or wf_name not in entries:
+                miss += 1
+                continue
+            cleaned = _clean_incremental_markdown(incremental)
+            if not cleaned:
+                continue
+            existing = entries[wf_name].get("detail_markdown", "")
+            entries[wf_name]["detail_markdown"] = (
+                existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + cleaned
+            )
+            hit += 1
+            chars += len(cleaned)
+    return {"hit": hit, "miss": miss, "chars": chars}
+
+
 def _extract_batch_workflow_details(response: str) -> Dict[str, Dict[str, Any]]:
     """从 batch markdown 中提取 workflow 详情。"""
     workflow_details: Dict[str, Dict[str, Any]] = {}
@@ -1009,29 +1056,13 @@ class LLMInvocationAgent(BaseAgent):
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
 
-                # B4: 把 entity_tool_outputs 里的 incremental_markdown 回挂到对应 workflow 的 detail_markdown
+                # B4: 回挂补证（共享函数，与 LLMBatchAgent 一致）
                 orig_response = next(
                     (r for r in responses if r.get("prompt_path") == prompt_path),
                     None,
                 )
                 if orig_response:
-                    for eto in orig_response.get("entity_tool_outputs") or []:
-                        if eto.get("entity_type") != "workflow":
-                            continue
-                        incremental = (eto.get("incremental_markdown") or "").strip()
-                        if not incremental:
-                            continue
-                        wf_name = eto.get("name") or ""
-                        # entity_id 格式为 "workflow:xxx.yml"，name 直接是文件名
-                        if not wf_name:
-                            eid = eto.get("entity_id") or ""
-                            wf_name = eid.removeprefix("workflow:") if eid.startswith("workflow:") else eid
-                        if wf_name and wf_name in workflow_details_data["workflow_entries"]:
-                            entry = workflow_details_data["workflow_entries"][wf_name]
-                            existing = entry.get("detail_markdown", "")
-                            cleaned = _clean_incremental_markdown(incremental)
-                            entry["detail_markdown"] = existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + cleaned
-                            print(f"  [B4] 回挂 entity_tool_outputs → {wf_name} (+{len(cleaned)} 字符)")
+                    _attach_supplements_to_workflow_details(workflow_details_data, [orig_response])
 
         if not script_analysis_data["scripts_section_markdown"]:
             script_analysis_data["scripts_section_markdown"] = "## 脚本目录索引\n\n未检测到独立脚本文件。\n"
@@ -2079,6 +2110,15 @@ class LLMBatchAgent(LLMInvocationAgent):
             else:
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
+
+        # [fix] 回挂 Phase B 补证到 workflow_details_data（结构化真相源）
+        # 必须遍历原始 batch_responses（含 entity_tool_outputs），非 cicd_batch_outputs_data
+        supp = _attach_supplements_to_workflow_details(workflow_details_data, batch_responses)
+        if supp["hit"] or supp["miss"]:
+            print(
+                f"  [Batch] 补证回挂: 命中 {supp['hit']} / 未命中 {supp['miss']} workflow, "
+                f"+{supp['chars']} 字符"
+            )
 
         # 填充默认值
         if not script_analysis_data["scripts_section_markdown"]:

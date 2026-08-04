@@ -1,5 +1,29 @@
 # Changelog - 更新日志
 
+## 2026-08-04 — CICD Phase B Tool Use 补证未进入最终报告修复（LLMBatchAgent 丢补证）
+
+> spec `docs/specs/fix-cicd-tooluse-supplement-missing.md`，bugfix，scope `src/evaluator/agents/cicd/llm_invocation_agent.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **根因**：CICD 拆分 `LLMInvocationAgent → (LLMMultiRoundAgent + LLMBatchAgent)` 时，子类 `LLMBatchAgent.run()`（主图实际调用节点）覆盖了父类 `run()` 但**遗漏迁移 B4 补证回挂逻辑**——Phase B tool use 产出的 `entity_tool_outputs[].incremental_markdown` 被生产却只在展示用 `merged_response` 中拼装，从未进入结构化真相源 `workflow_details_data.workflow_entries[wf].detail_markdown`，渲染端（CI_ARCHITECTURE.md / report.html）只读结构化字段，故补证在最终报告 0 命中。父类 `LLMInvocationAgent.run` 的 B4 内联逻辑虽正确，但该对象（`self.invocation`）是 `orchestrator.py:153` 的孤儿、从未 `add_node`，`run()` 永不执行——属拆分时的回归 bug。
+- **修复**：抽出模块级共享函数 `_attach_supplements_to_workflow_details(wdd, batch_responses)`（与 `_clean_incremental_markdown` / `_extract_batch_workflow_details` 同位，CICD 专属，不放 utils，复用既有清洗函数），遍历**原始** `batch_responses`（含 `entity_tool_outputs`，非已剥离的 `cicd_batch_outputs_data`），按 `name` 匹配 `workflow_entries` 追加「**补证内容（Tool Use）**」段落；接入两个调用点：
+  - `LLMBatchAgent.run`（活跃路径，本次修复的核心）：batch 循环外、填充默认值前调用，补统计日志（命中/未命中/字符数）。
+  - `LLMInvocationAgent.run`（死代码路径）：内联 B4 块替换为函数调用，消除双路径行为分歧，并保留 `test_full_analysis.py:62` 直接调 `run()` 的正确性。
+- **空防御**：`batch_tool_use_enabled=false` 时 response 无 `entity_tool_outputs` 键 → `(resp.get(...) or [])` 与 `batch_responses or []` 双重兜底，不异常。
+- **行为收口**：旧内联在 `cleaned` 为空时仍追加空补证块；新函数 `if not cleaned: continue` 跳过，避免空补证段（`test_cleaned_empty_skipped` 固化）。
+
+### 🧪 验证
+- L1 单测：`tests/test_attach_supplements.py` 12 例全过（name 命中 / 未匹配计 miss / entity_type≠workflow 过滤 / 空 incremental 跳过 / 无 entity_tool_outputs 键不异常 / entity_id 回退命中与 miss / cleaned 空跳过 / chars 统计 / 多 response 聚合 / None/空入参 / 不删 entry 其他字段）
+- L1 静态：ruff 改动前后 errors 数不变（新增 0）
+- 独立 review：`docs/reviews/fix-cicd-tooluse-supplement-missing.md` verdict=pass
+
+### ⚠️ 行为变化
+- 大体量项目（如 pytorch 142 workflow / 125 补证，~15000 行补证）的 `CI_ARCHITECTURE.md` / `report.html` workflow 章节将**显著膨胀**（此前为 0 命中）。首版恢复正确性优先；若实测报告异常大，后续在同方案内补精选/折叠。
+
+### 🔴 不在本次范围
+- 死代码清理（`self.invocation` 孤儿 / `LLMInvocationAgent.run` 标 deprecated）→ 另开 issue。
+- AI 侧无对称 bug（`ai_llm_invocation_agent.py` 是 batch 级 tool use，无 entity 级补证机制）。
+
 ## 2026-07-02 — LangSmith trace 大体积上传导致 zstd OOM 进程崩溃修复
 
 > spec `docs/specs/fix-langsmith-trace-oom.md`，bugfix，scope `src/evaluator/llm/tracing.py`（高风险 `llm/`）+ `.env.example`。独立 review verdict=issues（非阻塞，仅记录 lru_cache 导入顺序脆弱性与 docstring 论述精度建议）。
