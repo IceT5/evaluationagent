@@ -1,5 +1,15 @@
 # Changelog - 更新日志
 
+## 2026-08-04 — CICD 报告补证段折叠展示（report.html `<details>`）
+
+> spec `docs/specs/feature-supplement-fold.md`，feature，scope `src/evaluator/agents/reporter_agent.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **背景**：fix `52c5b68` 已让 Phase B 补证全量回挂到 `detail_markdown`，但补证长（v52 pytorch 120 workflow、5-9K 字符/块）导致 HTML 报告卡片极长。
+- **修复**：reporter 新增 `_render_detail_with_folded_supplement`，渲染卡片时识别 `**补证内容（Tool Use）**` 标记 split，补证段用 `<details>` 折叠（默认收起、点击展开）；复用现有 `.script-details` 同款 CSS。
+- **范围**：纯渲染层（注入层 `_attach_supplements` / `_md_to_html` / Markdown 报告均不动）。回归测试 `tests/test_supplement_fold.py` 6 用例（含多标记/补证含表格代码块列表/空补证边界）。
+- **效果**：v52 完整渲染 120 个补证 workflow 全折叠，卡片默认只显示静态详情 + 一行折叠 summary。
+
 ## 2026-08-04 — CICD retry max_retries=0 早耗尽修复（retry 机制失灵根因）
 
 > spec `docs/specs/fix-cicd-retry-max-retries-zero.md`，bugfix，scope `retry_handling_agent.py` / `reviewer_agent.py` / `state.py`。独立 review verdict=pass。

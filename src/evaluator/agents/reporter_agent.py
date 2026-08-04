@@ -2506,6 +2506,42 @@ class ReporterAgent(BaseAgent):
             padding-left: 20px;
         }
 
+        /* Phase B 补证折叠样式（report.html，复用 script-details 模式）*/
+        .supplement-details {
+            margin: 18px 0;
+            border: 1px solid #e0e0e0;
+            border-radius: 8px;
+            background: #f8f9fa;
+        }
+        .supplement-summary {
+            padding: 12px 16px;
+            cursor: pointer;
+            font-weight: 500;
+            color: var(--primary);
+            list-style: none;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            user-select: none;
+        }
+        .supplement-summary::-webkit-details-marker {
+            display: none;
+        }
+        .supplement-summary::before {
+            content: "▶";
+            font-size: 10px;
+            transition: transform 0.2s;
+        }
+        .supplement-details[open] .supplement-summary::before {
+            transform: rotate(90deg);
+        }
+        .supplement-body {
+            padding: 12px 16px;
+            border-top: 1px solid #e0e0e0;
+            background: #fff;
+            border-radius: 0 0 8px 8px;
+        }
+
         /* AI 分析专用样式 */
         .ai-item-card {
             background: #fff;
@@ -3558,6 +3594,27 @@ class ReporterAgent(BaseAgent):
         '''
         return html
     
+    def _render_detail_with_folded_supplement(self, detail_markdown: str) -> str:
+        """渲染 detail_markdown；补证段（**补证内容（Tool Use）** 之后）用 <details> 折叠。
+
+        - 无补证标记：直接 _md_to_html
+        - 有补证标记：split 出静态详情与补证，静态正常转，补证单独转后包裹 <details>
+        - 补证标记本身被 split 移除（不进 HTML），summary 用固定文案
+        - 多标记场景：split(...,1) 只切第一处，第 2+ 标记作为粗体行留在折叠体内（不递归折叠）
+        """
+        if not detail_markdown:
+            return '<p>暂无详情</p>'
+        SUPP_MARKER = '**补证内容（Tool Use）**'
+        if SUPP_MARKER not in detail_markdown:
+            return self._md_to_html(detail_markdown)
+        parts = detail_markdown.split(SUPP_MARKER, 1)
+        static_html = self._md_to_html(parts[0].rstrip())
+        supp_html = self._md_to_html(parts[1].strip())
+        return (static_html +
+                '\n<details class="supplement-details">\n'
+                '<summary class="supplement-summary">🔧 补证内容（Tool Use）— 点击展开</summary>\n'
+                f'<div class="supplement-body">\n{supp_html}\n</div>\n</details>')
+
     def _generate_stage_contents(
         self,
         architecture_data: dict,
@@ -3633,7 +3690,7 @@ class ReporterAgent(BaseAgent):
                     </div>
                 </div>
                 <div class="workflow-card-body collapsed">
-                    {self._md_to_html(detail_markdown) if detail_markdown else '<p>暂无详情</p>'}
+                    {self._render_detail_with_folded_supplement(detail_markdown)}
                 </div>
             </div>'''
                     workflow_cards.append(card_html)
