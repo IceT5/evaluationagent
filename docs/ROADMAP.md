@@ -102,7 +102,7 @@
 | 债 | 现状 | 健壮方 | effort |
 |----|------|--------|--------|
 | selective_batch 选择性重试 | AI 有（**缺失 batch 重试**省 token，06-03 从「只补缺失 item」演进）/ CICD 无（整组重跑） | AI | 中 |
-| retry_hint 注入 | **已对齐**（2026-08-05 批次2 CICD 补 `cicd_retry_hint`，对齐 AI；注：reviewer 外层路径 `_cicd_prep` 仍未从 `cicd_review_result.issues` 刷 hint，留后续） | — | — |
+| retry_hint 注入 | **已完全对齐**（2026-08-05 批次2 补 `cicd_retry_hint` 内层路径 + 遗留修复补 `_cicd_prep` reviewer 外层路径，对齐 AI） | — | — |
 | report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD | 中 |
 | rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD | 中 |
 | 健壮性兜底 | AI summary 有启发式评分 + 字段级 JSON 解析 + 截断修复 / CICD 无（失败即空摘要） | AI | 低-中 |

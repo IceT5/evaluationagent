@@ -1,5 +1,16 @@
 # Changelog - 更新日志
 
+## 2026-08-05 — _cicd_prep reviewer 外层路径补 cicd_retry_hint（批次2 遗留修复）
+
+> bugfix，scope: `main_graph.py`（**高风险**）。补全 2-retry_hint 双引擎对齐：reviewer 外层重试时从 `cicd_review_result.issues` 刷 `cicd_retry_hint`（镜像 `_ai_prep:775-779`）。spec `docs/specs/fix-cicd-prep-retry-hint.md`，review `docs/reviews/fix-cicd-prep-retry-hint.md`。
+
+### 🎯 改动
+- `main_graph.py` `_cicd_prep`：reviewer 外层重试分支补设 `cicd_retry_hint={previous_issues[:5], attempt}`，对齐 `_ai_prep`。修 CICD reviewer 触发外层重试时 LLM 拿不到新鲜 reviewer 反馈（盲重试）
+
+### 🧪 验证（四层全 PASS + review pass）
+- L1: ruff 无新错（1 既有 baseline）；L2: `143 passed`；L4: 黑盒门 `3 passed`
+- code-reviewer: verdict=pass，0 blockers（镜像正确、计数器时机对、issues 结构一致）
+
 ## 2026-08-05 — 批次2 src 实施（独立 Agent 人工介入，1b+2-retry_hint+6-adjacent）
 
 > refactor(1b) + feature(2-retry_hint, needs_symmetry) + bugfix(6-adjacent)，scope: `state.py`/`main_graph.py`/`routes.py`（**高风险**）+ ai/cicd agents。`implement-verify-review` workflow 两次空跑（implementer 未产出 src），**人工派独立 Agent（general-purpose，直收 prompt + grep 定位）实施成功**。spec `docs/specs/batch2-override-window.md`，review `docs/reviews/batch2-override-window.md`（verdict=pass）。

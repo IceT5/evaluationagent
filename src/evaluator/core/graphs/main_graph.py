@@ -564,6 +564,18 @@ def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
         if cicd_review.get("needs_retry"):
             retry_updates = prepare_cicd_reviewer_retry(state)
             updates.update(retry_updates)
+            # 补设 cicd_retry_hint（镜像 _ai_prep reviewer 外层路径，对齐 AI：
+            # reviewer 触发外层重试时把上轮问题带给 LLM，避免 CICD 盲重试）
+            retry_count = state.get("cicd_reviewer_retry_count", 0)
+            issues = [
+                i.get("message", str(i))
+                for i in cicd_review.get("issues", [])
+                if i.get("severity") != "warning"
+            ]
+            updates["cicd_retry_hint"] = {
+                "previous_issues": issues[:5],
+                "attempt": retry_count + 1,
+            }
         else:
             updates["cicd_retry_count"] = 0
 
