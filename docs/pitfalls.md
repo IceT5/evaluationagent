@@ -5,6 +5,14 @@
 
 ---
 
+## implement-verify-review workflow 在 implementer 空跑（零 src 改动）时仍 fan-out verify→review→doc-sync
+- **症状**：批次2（spec `docs/specs/batch2-override-window.md`，需触 `state.py`/`main_graph.py`/`routes.py` 高风险）触发 `implement-verify-review` workflow，implementer **未产出任何 src 改动**（`git diff HEAD` 全空，源码核查 `SimpleToolUseMonitor`/`ai_tool_quota_per_item`/`max_iterations=15`/`cicd_retry_hint`/`cicd_failure_data` 清空全部原状未改），但 workflow 仍继续走 verify（L1 在空 diff 上 vacuous-PASS）→ code-reviewer（verdict=fail，无物可审）→ doc-sync。**同一 spec 连续发生两次**（commit `6d7e3fd` 自述「implementer 偏离未实施」，重跑仍空），override 窗口（`.claude/.debug-override` TTL token）开了却没被用到。
+- **根因**：workflow 编排缺一道**「implementer 输出非空」门**——在 implementer 与 verify/review 之间没有校验 `changed_files` 非空且命中 spec 声明的 scope（本例 spec 明列触 `state.py` 等高风险，结果这些文件一行未动也照常推进）。空 diff 让 L1/L4 退化为 vacuous-PASS，无法拦；reviewer 被迫对一个不存在的实现下 fail，白烧一轮 review + 一个 override 窗口。
+- **修法/教训**：① `implement-verify-review.wf.js` 在 implementer 返回后、fan-out 前，断言 `git diff --stat HEAD -- src/` 非空 **且** 命中 spec 声明的 scope 文件（至少一个）；空则**直接 abort 回人工**并报「implementer produced no src changes」，勿进 verify/review。② implementer subagent 角色指令应强制要求返回**非空的 changed_files 列表**且每项对应真实文件编辑（不是计划/声明），空列表即自我失败。③ 触高风险需 override 的 spec，开 override 后验「高风险文件是否真在 diff 里」，没动 = override 未被使用，触发告警。④ review fail 后勿在同一 session 内盲目重跑同一 spec——先人工确认 implementer 是否真执行（或 workflow 是否传错了 spec/feature 入参导致 implementer 跳过 src 编辑）。
+- **ref**：spec `docs/specs/batch2-override-window.md`；review `docs/reviews/batch2-override-window.md`（verdict=fail，第二次空跑）；commit `6d7e3fd`（第一次空跑自述）；`.claude/workflows/implement-verify-review.wf.js`
+
+---
+
 ## 删/并 Agent 或改落盘路径后，tests/ 的 import 与硬编码路径不会被自动发现（回归静默逃过四层验证）
 - **症状**：`pytest tests/` 全绿，但实际有两个测试文件已坏：`tests/test_full_analysis.py` collection 即 `ImportError`（被 pytest 在更外层 try/except 吞了，不显眼）；`tests/agents/cicd/test_cicd_agents.py::test_run_persists_architecture_json` 跑过但断言的 `tmp_path/"architecture.json"` 不存在（实际写在 `tmp_path/"cicd"/"architecture.json"`）。**verify L4 黑盒门不经这些测试路径，bug 全部逃过**。
 - **根因**：先前 commit `ad7a926` 把 `ArchitectureValidationAgent` 删并入 `QualityCheckAgent`，并修改了 architecture.json 的落盘路径到 `cicd/` 子目录——但**未同步 grep `tests/` 里的 import 与硬编码路径**。这正撞上 CLAUDE.md memory `feedback_cli_parse_contract` 记的同类缺口：「verify L4 黑盒门不经 <某层>，<该层> bug 会逃过四层验证」——这里被逃过的是 tests/ 集合层。
