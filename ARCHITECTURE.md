@@ -285,7 +285,7 @@ AI 侧的核心结构化真相源为 `ai_assembled_data`，对应 CICD 的 `cicd
 | fix 路径 | 仅 CICD（plan/apply 两阶段）/ AI inline 自愈 + 降级 warning | 见 §3.4 注 |
 | 外层重试入口 | CICD 三重（`route_after_cicd` 自环 + 子图内 + reviewer）/ AI 两重 | 偏 CICD 历史遗留过度工程 |
 
-**被"对称"叙事掩盖的实现 bug**（独立于对齐，详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五）：AI batch 键名错位（`batch_results` vs `batches`）致 summary_cards 死代码、AI `SimpleToolUseMonitor`+`ai_tool_quota_per_item` 幽灵能力链（全链传递终点不消费）、CICD `stage_organization_agent.py` ~400 行正则重组死代码 + `report_generation_agent.py` 尾部 `SummaryGenerationAgent` 死类、`cicd_report_md` 路径/内容语义歧义。
+**被"对称"叙事掩盖的实现 bug**（独立于对齐，详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五）：AI `SimpleToolUseMonitor`+`ai_tool_quota_per_item` 幽灵能力链（全链传递终点不消费）、`cicd_report_md` 路径/内容语义歧义。（2026-08-05 批次1 已清理：AI batch 键名错位 `batch_results` vs `batches` 致 summary_cards 死代码、CICD `stage_organization_agent.py` ~400 行正则重组死代码、`report_generation_agent.py` 尾部 `SummaryGenerationAgent` 死类、`AIOrchestrator._run_fallback` 绕 LangGraph 顺序降级——见 CHANGELOG 2026-08-05。）
 
 ---
 
@@ -373,7 +373,7 @@ class MyAgent(BaseAgent):
 | AILLMInvocationAgent | AI LLM 调用入口 | ai_llm_responses, ai_domain_mapping_data |
 | AILLMMultiRoundAgent | AI 多轮分析 | ai_rounds_data, ai_domain_mapping_data, ai_llm_responses |
 | AIMultiRoundCheckAgent | AI 多轮质量校验 | ai_multi_round_check_result, validation_result |
-| AILLMBatchAgent | AI 分批分析 | ai_batch_outputs_data, ai_llm_responses, ai_item_summary_cards |
+| AILLMBatchAgent | AI 分批分析 | ai_batch_outputs_data, ai_llm_responses |
 | AIBatchInputBuildAgent | 构建 AI 分批输入契约 | ai_batch_input_context |
 | AIResultMergingAgent | 合并 batch，提取摘要卡片 | ai_assembled_data, ai_item_summary_cards |
 | AIQualityCheckAgent | AI 质量检查 | ai_quality_check_result, ai_structural_features |

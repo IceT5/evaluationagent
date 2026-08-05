@@ -752,7 +752,7 @@ class AILLMBatchAgent(AILLMInvocationAgent):
             description="执行 AI batch 分析（batch only）",
             category="analysis",
             inputs=["ai_strategy", "ai_batch_inputs", "ai_data", "ai_main_system_prompt"],
-            outputs=["ai_batch_outputs_data", "ai_llm_responses", "ai_item_summary_cards"],
+            outputs=["ai_batch_outputs_data", "ai_llm_responses"],
         )
 
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -762,7 +762,6 @@ class AILLMBatchAgent(AILLMInvocationAgent):
             return {
                 **state,
                 "ai_batch_outputs_data": {"responses": [], "batch_results": []},
-                "ai_item_summary_cards": [],
             }
 
         llm = self.llm
@@ -771,7 +770,6 @@ class AILLMBatchAgent(AILLMInvocationAgent):
                 **state,
                 "errors": state.get("errors", []) + ["AIInvoke: LLM 客户端未初始化"],
                 "ai_batch_outputs_data": {"responses": [], "batch_results": []},
-                "ai_item_summary_cards": [],
             }
 
         retry_hint = state.get("ai_retry_hint")
@@ -813,32 +811,12 @@ class AILLMBatchAgent(AILLMInvocationAgent):
             system_prompt=system_prompt,
         )
 
-        # Extract summary cards from batch outputs
-        item_summary_cards = []
-        for batch_result in batch_outputs.get("batch_results", []):
-            cards = batch_result.get("summary_cards", [])
-            if cards:
-                item_summary_cards.extend(cards)
-
         # Combine with existing round responses
         existing_responses = state.get("ai_llm_responses", [])
         all_responses = existing_responses + batch_outputs.get("responses", [])
-
-        # 选择性重试模式：合并新的 cards 到已有的 cards
-        existing_cards = state.get("ai_item_summary_cards", [])
-        if retry_result.get("retry_mode") == "selective_batch" and existing_cards:
-            # 移除已有的缺失 items 的 cards，然后合并新的
-            existing_card_names = {c.get("name") for c in existing_cards}
-            new_card_names = {c.get("name") for c in item_summary_cards}
-            # 保留已有的非缺失 items 的 cards
-            merged_cards = [c for c in existing_cards if c.get("name") not in new_card_names]
-            merged_cards.extend(item_summary_cards)
-            item_summary_cards = merged_cards
-            print(f"  [AIInvoke] 合并后 summary cards 数量: {len(merged_cards)}")
 
         return {
             **state,
             "ai_batch_outputs_data": batch_outputs,
             "ai_llm_responses": all_responses,
-            "ai_item_summary_cards": item_summary_cards,
         }

@@ -115,10 +115,7 @@
 
 | bug | 位置 | 影响 |
 |-----|------|------|
-| AI batch 键名错位 | `ai_llm_invocation_agent.py`：`_execute_batches` 产 `batches`，`AILLMBatchAgent` 读 `batch_results` | summary_cards 提取死代码（真 card 由 AIResultMerging 重建才没暴露） |
 | AI SimpleToolUseMonitor 幽灵能力链 | `ai_tool_quota_per_item`（state→routes→retry→invocation 全链传递，终点不消费） | 声明了能力却完全不生效；要么接入要么删整条链 |
-| CICD stage_organization 死代码 | `cicd/stage_organization_agent.py` ~400 行正则重组（主路径早返回后不再走到） | 维护负担 |
-| CICD report 死类 | `report_generation_agent.py:236-386` `SummaryGenerationAgent`（实际用 `CICDSummaryGenerationAgent`） | 维护负担 |
 | cicd_report_md 语义歧义 | live 运行=路径、storage 加载=内容；与 `ai_report_md`（始终内容）不同 | compare/导出消费者易踩坑 |
 | CICD DataExtraction 清空 errors | `data_extraction_agent.py:79` 成功路径写死 `errors:[]` | 抹掉并行/上游累积错误 |
 

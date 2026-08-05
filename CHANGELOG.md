@@ -1,5 +1,24 @@
 # Changelog - 更新日志
 
+## 2026-08-05 — 批次1 死代码清理（1a + 1c + 3）
+
+> refactor，scope: Agent（`ai_llm_invocation_agent` / `cicd/stage_organization_agent` / `cicd/report_generation_agent` / `ai/orchestrator`）+ test。**不触高风险模块**。走 feature-pipeline refactor 链（`implement-verify-review` workflow：verify 四层全 PASS + code-reviewer pass）。spec `docs/specs/cleanup-dead-code-batch1.md`，review `docs/reviews/cleanup-dead-code-batch1.md`。
+
+### 🧹 改动（-714 行，全为不可达/未引用代码）
+- **1a AI batch 键名错位死代码**：`AILLMBatchAgent` 读 `batch_results` 但 `_execute_batches` 产 `batches` → 提取循环恒空、`ai_item_summary_cards` 恒 `[]`。删死代码提取循环 + selective_batch card 合并；`describe()` outputs 移除 `ai_item_summary_cards`（真 card 由 `AIResultMergingAgent` 重建）。
+- **1c CICD 死代码**：删 `stage_organization_agent.py` 10 个死方法（~400 行正则重组，主路径早返回后不可达）+ `report_generation_agent.py` `SummaryGenerationAgent` 死类（~150 行）+ `tests/test_report_generation.py`（无 test_* 函数）；`cicd_agent.py:13` docstring 改 `CICDSummaryGenerationAgent`。
+- **3 删 `AIOrchestrator._run_fallback`**：6 步核实不可达死代码，违反「禁止绕过 LangGraph」硬约束。`run()` 对齐 `CICDOrchestrator`「禁止回退」模式（LangGraph 不可用时返回 failed error state）。
+
+### 🧪 验证（四层全 PASS）
+- L1：ruff 净减少 lint（删死方法后 `re`/`Optional` 正确移除）；format fail 为仓内既有漂移
+- L2：142 passed（1 pre-existing 失败 `test_run_persists_repaired_trigger_layer`，HEAD 即失败，与本次无关）
+- L3：`safe_run` grep 干净；状态契约 OK；删 `_run_fallback` 消除一处「绕过 LangGraph」违例
+- L4：`graph.invoke` 与 HEAD 字节级一致（零回归）
+- 独立 review：verdict=pass，0 blockers
+
+### 📌 不做的事（排除，防夹带）
+selective_batch 重试 card 丢失（`AIResultMerging` 层，独立项）/ `intelligence_pipeline._run_sequential`（sibling）/ CICD `report_contract` 死字段（#7 范围）/ `SimpleToolUseMonitor` 幽灵链（批次 2）。
+
 ## 2026-08-04 — CICD 报告补证段折叠展示（report.html `<details>`）
 
 > spec `docs/specs/feature-supplement-fold.md`，feature，scope `src/evaluator/agents/reporter_agent.py`。独立 review verdict=pass。
