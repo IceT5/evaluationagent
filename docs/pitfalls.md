@@ -62,7 +62,7 @@
 - **症状**：审 CICD retry 时以为「MultiRoundCheck 失败在 `_build_retry_result` 没有独立 if 分支 = 盲区 = 失败不重试」，据此草拟 spec 要在最前面加 `multi_round_check` 第一优先级分支。
 - **根因**：误判。MultiRoundCheck 失败**不是**靠 `multi_round_check_result` 字段直接进 retry 决策，而是 `MultiRoundCheckAgent.run` 失败时**同时写三个字段**：`multi_round_check_result.status=failed` + `validation_result={needs_retry:True, failure_scope:"multi_round"}` + `cicd_failure_data`（`multi_round_check_agent.py:76-89`）。`_build_retry_result` 的 `elif validation_result.needs_retry` 分支（`retry_handling_agent.py:130-145`）消费 `failure_scope=="multi_round"` → 设 `retry_mode=rerun_multi_round`、`requested=True`。故失败 **IS** 触发重试，「盲区」不成立。
 - **修法/教训**：写或审 retry 决策时，先 grep 上游 Agent **写了哪些触发字段**，确认 retry_handling 是直接读还是经桥接字段间接读，勿见到「无独立分支」就判盲区。若强加重复分支，会与既有桥接语义重叠、`trigger_source` 漂移。CICD retry 真正缺的不是「触发」而是「`retry_entry_stage` 粒度路由子图内不生效」（harness #5）。
-- **ref**：`multi_round_check_agent.py:76-89`；`retry_handling_agent.py:130-145`；`docs/specs/fix-cicd-retry-multi-round-blindspot.md`（前提错误的 spec，已加复核注）
+- **ref**：`multi_round_check_agent.py:76-89`；`retry_handling_agent.py:130-145`；原 `docs/specs/fix-cicd-retry-multi-round-blindspot.md`（前提错误的 spec，2026-08-03 复核加注后 2026-08-05 归档删除）
 
 ## langsmith env 读取带 lru_cache，环境变量“先查后设”会静默失效
 - **症状**：`tracing.py` 的 `_apply_default_hide_io()` 已执行并设了 `LANGSMITH_HIDE_INPUTS=true`，但 `langchain_core` 全局 cached client 的 `_hide_inputs` 仍为 `False`——OOM 防护静默失效，无任何报错。

@@ -1,7 +1,7 @@
 # Eval-Agent 架构设计文档
 
 > 版本: 3.0.0  
-> 最后更新: 2026-06-29  
+> 最后更新: 2026-08-05  
 > 状态: 双引擎架构（CICD + AI 工程化分析）
 
 本次版本相对 2.4.0 的核心变化：从单一 CI/CD 分析演化为 **CICD + AI 工程化分析双引擎**；CICD/AI 采用 Wrapper Sub-Graph 架构（**包装层 `prep→core→finalize` 成对、core 内 13 节点同拓扑**，但领域逻辑与多项策略不同——非"对称镜像"，见 §3.7），支持并行触发与独立重试；Reviewer 升级为双引擎双检查；状态字段从约 30 个扩展到 145 个 Annotated reducer 字段。
@@ -140,7 +140,7 @@ flowchart TD
         MG --> QC
     end
 
-    RT["⑥ RetryHandling · 重试决策<br/>CICD 计算 5 种 retry_mode/entry_stage（子图内总回 multi_round，选择性待 #5 落地）<br/>AI selective_batch(只补缺失item) 已生效<br/>配额递减 + hint 注入"]
+    RT["⑥ RetryHandling · 重试决策<br/>CICD 计算 5 种 retry_mode/entry_stage（子图内总回 multi_round）<br/>AI selective_batch(只补缺失item) 已生效<br/>配额递减 + hint 注入"]
     OUT(["StageOrganization → Summary → Report"])
 
     S1 --> S2
@@ -546,5 +546,6 @@ src/storage/manager.py           # StorageManager
 - [CLAUDE.md](./CLAUDE.md) - 开发规范（Claude Code 自动加载）
 - [README.md](./README.md) - 使用说明
 - [CHANGELOG.md](./CHANGELOG.md) - 更新日志
+- [docs/PROJECT-VALUE.md](./docs/PROJECT-VALUE.md) - 价值亮点（架构设计思想与工程方法）
 - [docs/ROADMAP.md](./docs/ROADMAP.md) - 能力演进路线图（已实现 / 待优化 / 未来演进）
 - [docs/handoff.md](./docs/handoff.md) - 会话交接（活文档）

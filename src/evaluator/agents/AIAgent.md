@@ -31,7 +31,7 @@ AI 工程化分析 Agent，与 `CICDAgent` 并列构成双引擎。负责分析�
 
 ## 内部编排
 
-由 `AIOrchestrator` 编排 13 个 AI 子 Agent，与 CICD 流水线**镜像对称**。流水线与节点说明详见 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.6。
+由 `AIOrchestrator` 编排 13 个 AI 子 Agent。与 CICD 流水线**共用 `prep→core→finalize` 执行骨架、领域逻辑各自不同**（非对称镜像，core 内多处策略双向不对齐，见 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.7）。流水线与节点说明详见 [ARCHITECTURE.md](../../../ARCHITECTURE.md) §3.6。
 
 ## 真相源
 

@@ -57,7 +57,6 @@
 
 | 项 | 说明 | effort | 证据 |
 |----|------|--------|------|
-| **AIOrchestrator._run_fallback 绕 LangGraph** | 与「禁止绕过 LangGraph」抵触；CICDOrchestrator 已删该路径并显式禁止，双引擎不对称 | 低（删 fallback 路径） | `ai/orchestrator.py:168-192` vs `cicd/orchestrator.py:326-336` |
 | **reviewer _extract_jobs_by_llm 用 time.sleep** | reviewer 无 interrupt 基础设施，限流退避时 Ctrl+C 无法取消 | 低 | `reviewer_agent.py:605` |
 | **死代码清理** | `_retry_analysis`/`_supplement_analysis`、`fix/method.py`、core 孤儿接口（`analyze_project`/`compare_projects`/`runnable`）、`route_after_review` 死导入（`SummaryGenerationAgent`/AI `SimpleToolUseMonitor` 已于 2026-08-05 批次1/2 清理） | 低（批量删） | 多处 |
 | **版本号多源不一致** | banner 硬编码 `v1.0.0` / `CommandHandler.VERSION=0.2.0` / `/version` 动态 / ARCHITECTURE `3.0.0`，四源不一致 | 低 | `cli/app.py:1926,482,1758` |
@@ -88,7 +87,7 @@
 | 多轮历史压缩（harness #1） | 暂不做 | 风险中高，当前能跑（已列待优化 medium） |
 | daemon 线程超时改 asyncio（harness #4） | 缓 | 收益低（已列未来演进） |
 | reviewer-reporter 公共模块提炼 | 待实施（择期） | 约 1610 行迁 `common/`，AI 稳定后再做，见 [reviewer-reporter-refactor-design.md](./reviewer-reporter-refactor-design.md)（2026-08-03 复核仍未落地） |
-| CICD retry multi_round_check「盲区」修复 | **前提不成立，待归档** | MultiRoundCheck 失败已由 `validation_result` 桥接触发重试，spec 根因分析错误（见 [docs/specs/fix-cicd-retry-multi-round-blindspot.md](./specs/fix-cicd-retry-multi-round-blindspot.md) 复核注） |
+| CICD retry multi_round_check「盲区」修复 | **前提不成立，已归档** | MultiRoundCheck 失败已由 `validation_result` 桥接触发重试（`multi_round_check_agent.py:76-89` → `retry_handling_agent.py:130-145`），「盲区」不成立；原 spec 2026-08-03 复核加注、2026-08-05 归档删除，结论详见 [docs/pitfalls.md](./pitfalls.md)「CICD retry 多源触发链」 |
 
 ---
 
