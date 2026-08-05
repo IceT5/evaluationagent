@@ -71,6 +71,7 @@ class RetryHandlingAgent(BaseAgent):
                 **state,
                 "cicd_retry_count": next_retry_count,
                 "cicd_retry_result": generated_retry_result,
+                "cicd_retry_hint": generated_retry_result.get("cicd_retry_hint"),
             }
         
         if output_dir:
@@ -92,7 +93,11 @@ class RetryHandlingAgent(BaseAgent):
             )
             response_filename = "llm_response_supplement.md"
         else:
-            return {**state, "cicd_retry_result": generated_retry_result}
+            return {
+                **state,
+                "cicd_retry_result": generated_retry_result,
+                "cicd_retry_hint": generated_retry_result.get("cicd_retry_hint"),
+            }
 
         response_path = cicd_dir / response_filename
         response_path.write_text(llm_response, encoding="utf-8")
@@ -110,6 +115,7 @@ class RetryHandlingAgent(BaseAgent):
             "merged_response": llm_response,
             "cicd_retry_count": next_retry_count,
             "cicd_retry_result": generated_retry_result,
+            "cicd_retry_hint": generated_retry_result.get("cicd_retry_hint"),
         }
 
     def _build_retry_result(
@@ -182,6 +188,22 @@ class RetryHandlingAgent(BaseAgent):
         attempt_count = current_attempt_count + 1 if requested else current_attempt_count
         exhausted = requested and attempt_count > max_attempts
 
+        # 组装 cicd_retry_hint（对齐 ai_retry_handling_agent.py:105/112/113）
+        # requested 且未耗尽时设值，否则 None；供多轮/batch LLM 调用作 prompt 提示
+        cicd_retry_hint = None
+        if requested and not exhausted:
+            # 优先复用触发源的 issues 列表；fallback 到 [retry_reason]
+            if trigger_source == "contract_check":
+                issues = contract_check_result.get("issues", []) or []
+            elif trigger_source == "quality_check":
+                issues = validation_result.get("issues", []) or []
+            else:
+                issues = []
+            cicd_retry_hint = {
+                "previous_issues": issues or [retry_reason],
+                "attempt": attempt_count,
+            }
+
         return {
             "requested": requested,
             "retry_mode": retry_mode,
@@ -198,6 +220,7 @@ class RetryHandlingAgent(BaseAgent):
                 "validation_result": validation_result,
                 "review_result": review_result,
             },
+            "cicd_retry_hint": cicd_retry_hint,
         }
     
     def _retry_analysis(

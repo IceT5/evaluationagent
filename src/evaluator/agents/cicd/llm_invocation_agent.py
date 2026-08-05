@@ -1220,13 +1220,23 @@ class LLMInvocationAgent(BaseAgent):
         self,
         rounds: List[str],
         system_prompt: str = "",
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """执行多轮对话
-        
+
         Args:
             rounds: 轮次 prompt 列表
             system_prompt: 系统提示
+            retry_hint: 上次分析的问题提示（对齐 ai_llm_invocation_agent.py:177-179），注入到 Round 0
         """
+        # Inject retry hint into Round 0（对齐 ai_llm_invocation_agent.py:177-179）
+        if retry_hint and rounds:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+            rounds = [rounds[0] + hint_text] + list(rounds[1:])
+            print(f"  [Multi-Round] 注入 retry_hint ({len(retry_hint.get('previous_issues', [])[:5])} 条问题) 到 Round 0")
+
         print(f"  [Multi-Round] 开始 {len(rounds)} 轮对话...")
         
         # 使用 get_stream_writer 输出进度（Studio 可接收）
@@ -1281,11 +1291,22 @@ class LLMInvocationAgent(BaseAgent):
                 "index": 0,
             }
     
-    def _parallel_calls(self, prompt_files: List[str]) -> List[Dict[str, Any]]:
+    def _parallel_calls(
+        self,
+        prompt_files: List[str],
+        retry_hint: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """并发 LLM 调用（使用统一并发工具）
-        
+
         自动关联LangSmith trace，保留重试机制。
         """
+        # 拼接 retry_hint 文本（对齐 ai_llm_invocation_agent.py:177-179）
+        hint_text = ""
+        if retry_hint:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+
         prompts = []
         skipped_files = []
         for pf in prompt_files:
@@ -1294,7 +1315,7 @@ class LLMInvocationAgent(BaseAgent):
                     with open(pf, 'r', encoding='utf-8') as f:
                         prompts.append({
                             'path': pf,
-                            'content': f.read()
+                            'content': f.read() + hint_text
                         })
                 except Exception as e:
                     print(f"  [LLM] 警告：无法读取文件 {pf}: {str(e)}")
@@ -1305,7 +1326,7 @@ class LLMInvocationAgent(BaseAgent):
 
         if not prompts:
             return []
-        
+
         print(f"  [LLM] 并发调用 {len(prompts)} 个 prompt...")
         
         # 使用 get_stream_writer 输出进度（Studio 可接收）
@@ -1349,6 +1370,7 @@ class LLMInvocationAgent(BaseAgent):
         enable_tool_use: bool = True,
         project_path: str = "",
         batch_inputs: List[Dict[str, Any]] = None,
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """混合模式批次调用：静态 Prompt + 可选 Tool Use
 
@@ -1358,6 +1380,7 @@ class LLMInvocationAgent(BaseAgent):
             enable_tool_use: 是否启用 Tool Use（默认 True）
             project_path: 项目路径
             batch_inputs: 批次元数据列表（包含 tool_requirement）
+            retry_hint: 上次分析的问题提示，注入到每个 batch 的 prompt
 
         Returns:
             响应列表
@@ -1365,7 +1388,7 @@ class LLMInvocationAgent(BaseAgent):
         # 如果未启用 Tool Use，直接使用静态 Prompt 模式
         if not enable_tool_use or not (HAS_CONFIG and config and config.batch_tool_use_enabled):
             print(f"  [Hybrid] Tool Use 未启用，使用纯静态 Prompt 模式")
-            return self._parallel_calls(prompt_files)
+            return self._parallel_calls(prompt_files, retry_hint)
 
         # 建立 path -> batch_meta 映射
         batch_inputs = batch_inputs or []
@@ -1425,6 +1448,7 @@ class LLMInvocationAgent(BaseAgent):
                     index,
                     total,
                     prompt_data.get('meta', {}),
+                    retry_hint,
                 )
             return task
 
@@ -1471,6 +1495,7 @@ class LLMInvocationAgent(BaseAgent):
         index: int,
         total: int,
         batch_meta: Dict[str, Any] = None,
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """两阶段批次调用：先静态主输出，再做工具补证。
 
@@ -1482,11 +1507,19 @@ class LLMInvocationAgent(BaseAgent):
             index: 当前批次索引
             total: 总批次数
             batch_meta: 批次元数据（包含 phase_b_entities）
+            retry_hint: 上次分析的问题提示（对齐 ai_llm_invocation_agent.py:177-179），拼接到 Phase A prompt
         """
         max_retries = get_max_retries()
         retry_delay_base = get_retry_base_delay()
         batch_meta = batch_meta or {}
         phase_b_entities = batch_meta.get("phase_b_entities", []) or []
+
+        # Phase A 前：若 retry_hint 则拼接到 prompt（对齐 ai_llm_invocation_agent.py:177-179）
+        if retry_hint:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+            prompt = prompt + hint_text
 
         for attempt in range(max_retries):
             if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
@@ -1866,7 +1899,8 @@ class LLMMultiRoundAgent(LLMInvocationAgent):
 
         # 执行多轮对话
         try:
-            main_response = self._execute_multi_round(main_rounds, main_system_prompt)
+            retry_hint = state.get("cicd_retry_hint")
+            main_response = self._execute_multi_round(main_rounds, main_system_prompt, retry_hint)
         except InterruptException:
             raise
         except Exception as e:
@@ -2017,10 +2051,12 @@ class LLMBatchAgent(LLMInvocationAgent):
         # 执行 batch
         enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
         project_path = state.get("project_path") or ""
+        retry_hint = state.get("cicd_retry_hint")
 
         try:
             batch_responses = self._hybrid_batch_call(
-                batch_files, ci_data, enable_tool_use, project_path, batch_inputs
+                batch_files, ci_data, enable_tool_use, project_path, batch_inputs,
+                retry_hint=retry_hint,
             )
         except InterruptException:
             raise

@@ -1,5 +1,27 @@
 # Changelog - 更新日志
 
+## 2026-08-05 — 批次2 src 实施（独立 Agent 人工介入，1b+2-retry_hint+6-adjacent）
+
+> refactor(1b) + feature(2-retry_hint, needs_symmetry) + bugfix(6-adjacent)，scope: `state.py`/`main_graph.py`/`routes.py`（**高风险**）+ ai/cicd agents。`implement-verify-review` workflow 两次空跑（implementer 未产出 src），**人工派独立 Agent（general-purpose，直收 prompt + grep 定位）实施成功**。spec `docs/specs/batch2-override-window.md`，review `docs/reviews/batch2-override-window.md`（verdict=pass）。
+
+### 🎯 改动（9 src 文件，三项合并 override 窗口）
+- **1b 删 SimpleToolUseMonitor 幽灵链 + 修 max_iterations**：删零实例化 `SimpleToolUseMonitor` 类 + `ai_tool_quota_per_item` 全链（~10 处）；抽 `_get_max_iterations()` helper（对齐 `_get_tool_use_timeout`），修 AI `max_iterations` 硬编码 15（现读 `config.batch_tool_use_max_iterations`，env var 对 AI 生效）
+- **2-retry_hint CICD 补 retry_hint**（对齐 AI）：`state` 加 `cicd_retry_hint`；`cicd/retry_handling_agent` 组装 `{previous_issues, attempt}`；`cicd/llm_invocation` 注入（`_execute_multi_round` rounds[0] + `_parallel_calls` + `_two_stage_batch_call_single` Phase A，`[:5]` 截断）。治 CICD multi-round blindspot（盲重试）
+- **6-adjacent cicd_failure_data 陈旧 bug 修复**：`multi_round_check` 通过分支补清 `cicd_failure_data={}`，修 MultiRoundCheck 通过后 build_batch_input 失败误判 `retry_mode=graph_guard/rerun_batch`
+
+### 🧪 验证（四层全 PASS + review pass）
+- L1: ruff 无新增（28 errors 既有 baseline）；`_get_max_iterations` helper 正确
+- L2: pytest `143 passed`
+- L3: `safe_run` grep 干净（仅 `base_agent.py:272 self.run`）；状态契约 OK；双引擎对称（CICD retry_hint 对齐 AI 3 注入点）
+- L4: 黑盒门 `3 passed`（graph.invoke + FakeLLMClient 结构契约）
+- code-reviewer: verdict=pass，0 blockers
+
+### 🟡 非阻塞（后续批次）
+- `_cicd_prep` 未从 `cicd_review_result.issues` 刷 `cicd_retry_hint`（reviewer 外层重试路径，对齐 `_ai_prep` 不完整）——内层路径已对齐，外层留后续
+
+### 📌 附带（workflow 空跑教训）
+- pitfalls 新增：`implement-verify-review` workflow 在 implementer 空跑时仍 fan-out verify→review→doc-sync（本次人工介入绕过；workflow 应在 implementer 返回后断言 src diff 非空，空则 abort 回人工）
+
 ## 2026-08-05 — commit 产出契约门（hook 基建）+ 测试修复 + L1 收窄
 
 > 治理/基建，scope: `.claude/hooks/guard_contract.py`（新）+ `.claude/settings.json` + `.claude/skills/verify-eval-agent/SKILL.md` + `tests/`。**不触 `src/`**。独立 review `docs/reviews/test-fixes-contract-guard.md` verdict=pass。**本次无 Agent / 状态字段变更**——ARCHITECTURE.md / README 无需同步（CLAUDE.md「护栏」段已前瞻性描述本契约门）。

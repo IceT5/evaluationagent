@@ -196,7 +196,7 @@ CICD 与 AI 子图**共用 `prep → core → finalize` 三段包装骨架**（�
 
 1. **选择性字段提取**：`_select_cicd_output` / `_select_ai_output`（及对应的 `_*_finalize`）只回写**本引擎拥有的字段**，不展开 `**state`。
    - CICD 回写：`cicd_analysis`、`ci_data`、`cicd_assembled_data`、`cicd_rounds_data`、`cicd_report_md`、`architecture_json`、`analysis_summary`、`section_assignment_result`、`report_artifacts`、`contract_check_result`、`validation_result`、`errors` 等。
-   - AI 回写：`ai_data`、`ai_assembled_data`、`ai_rounds_data`、`ai_report_md`、`ai_analysis_summary`、`ai_quality_check_result`、`ai_tool_quota_per_item`、`errors` 等。
+   - AI 回写：`ai_data`、`ai_assembled_data`、`ai_rounds_data`、`ai_report_md`、`ai_analysis_summary`、`ai_quality_check_result`、`errors` 等。
 2. **全字段 `keep_last` reducer**：`EvaluatorState` 所有字段显式声明 reducer（业务字段用 `merge_errors`/`merge_steps`/`merge_warnings`，其余用 `keep_last`）。显式声明后，并行节点同时写同一 key 不会报错。
 
 > 新增并行分析器时，必须遵守同样的「字段前缀隔离 + 不展开 `**state`」约定（见 `main_graph.py:272-275` 注释）。
@@ -276,7 +276,7 @@ AI 侧的核心结构化真相源为 `ai_assembled_data`，对应 CICD 的 `cicd
 | 维度 | 现状 | 健壮方 |
 |------|------|--------|
 | selective_batch 选择性重试 | AI 有（只补缺失 item 省 token）/ CICD 无（整组重跑） | AI |
-| retry_hint 注入 | AI 有（多轮重跑带问题提示）/ CICD 无（盲重试） | AI |
+| retry_hint 注入 | **已对齐**（2026-08-05 批次2 CICD 补 `cicd_retry_hint`，对齐 AI） | — |
 | report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD |
 | rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD |
 | 健壮性兜底 | AI summary 有启发式评分 + 字段级 JSON 解析 + 截断修复 / CICD 无 | AI |
@@ -285,7 +285,7 @@ AI 侧的核心结构化真相源为 `ai_assembled_data`，对应 CICD 的 `cicd
 | fix 路径 | 仅 CICD（plan/apply 两阶段）/ AI inline 自愈 + 降级 warning | 见 §3.4 注 |
 | 外层重试入口 | CICD 三重（`route_after_cicd` 自环 + 子图内 + reviewer）/ AI 两重 | 偏 CICD 历史遗留过度工程 |
 
-**被"对称"叙事掩盖的实现 bug**（独立于对齐，详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五）：AI `SimpleToolUseMonitor`+`ai_tool_quota_per_item` 幽灵能力链（全链传递终点不消费）、`cicd_report_md` 路径/内容语义歧义。（2026-08-05 批次1 已清理：AI batch 键名错位 `batch_results` vs `batches` 致 summary_cards 死代码、CICD `stage_organization_agent.py` ~400 行正则重组死代码、`report_generation_agent.py` 尾部 `SummaryGenerationAgent` 死类、`AIOrchestrator._run_fallback` 绕 LangGraph 顺序降级——见 CHANGELOG 2026-08-05。）
+**被"对称"叙事掩盖的实现 bug**（独立于对齐，详见 [docs/ROADMAP.md](./docs/ROADMAP.md) §五）：（2026-08-05 批次2 已清 AI `SimpleToolUseMonitor`+`ai_tool_quota_per_item` 幽灵能力链）、`cicd_report_md` 路径/内容语义歧义。（2026-08-05 批次1 已清理：AI batch 键名错位 `batch_results` vs `batches` 致 summary_cards 死代码、CICD `stage_organization_agent.py` ~400 行正则重组死代码、`report_generation_agent.py` 尾部 `SummaryGenerationAgent` 死类、`AIOrchestrator._run_fallback` 绕 LangGraph 顺序降级——见 CHANGELOG 2026-08-05。）
 
 ---
 
@@ -435,7 +435,7 @@ IntentParserAgent → OrchestratorAgent ──(route_intent)──┐
 | CI/CD 数据 | ci_data, ci_data_path, workflow_count, actions_count |
 | 分析策略 | strategy, prompts, llm_responses, merged_response, batch_files, batch_inputs, prompt_strategy, main_rounds, main_system_prompt, cicd_global_context |
 | CICD 结果 | cicd_analysis, validation_result, contract_check_result, multi_round_check_result, cicd_report_md, report_html, architecture_json[_path], analysis_summary, cicd_rounds_data, cicd_batch_outputs_data, _parsed_main_data, _round_responses, batch_input_context, **cicd_assembled_data（唯一真相源）**, **cicd_retry_result（唯一重试决策）**, cicd_failure_data, report_contract, cicd_stage_mapping_data, workflow_details_data, script_analysis_data, section_assignment_result, report_artifacts, organized_stage_details, key_configs |
-| AI 结果 | ai_data, ai_data_path, ai_item_count, ai_strategy, ai_global_context, ai_main_rounds, ai_main_system_prompt, ai_batch_files, ai_batch_inputs, ai_prompts, ai_prompt_strategy, ai_llm_responses, ai_rounds_data, ai_batch_outputs_data, ai_batch_input_context, ai_multi_round_check_result, ai_validation_result, ai_failure_data, **ai_assembled_data（唯一真相源）**, ai_item_summary_cards, ai_domain_mapping_data, ai_organized_domain_details, ai_retry_result, ai_missing_items, ai_analysis_summary, ai_report_md, ai_retry_count, ai_retry_hint, ai_tool_quota_per_item, ai_quality_check_result, ai_structural_features |
+| AI 结果 | ai_data, ai_data_path, ai_item_count, ai_strategy, ai_global_context, ai_main_rounds, ai_main_system_prompt, ai_batch_files, ai_batch_inputs, ai_prompts, ai_prompt_strategy, ai_llm_responses, ai_rounds_data, ai_batch_outputs_data, ai_batch_input_context, ai_multi_round_check_result, ai_validation_result, ai_failure_data, **ai_assembled_data（唯一真相源）**, ai_item_summary_cards, ai_domain_mapping_data, ai_organized_domain_details, ai_retry_result, ai_missing_items, ai_analysis_summary, ai_report_md, ai_retry_count, ai_retry_hint, ai_quality_check_result, ai_structural_features |
 | Review | review_result, review_issues, review_metrics, prev_review_issue_signature, corrected_report, cicd_review_result, ai_review_result, fix_result, fix_attempt_count, interactive_mode |
 | 智能 Agent 输出 | similar_projects, comparison_suggestions, project_trends, recommendations, quick_wins, reflection_result, best_practices |
 | 处理器输出 | list_result / info_result / delete_result / help_result / insights_result / recommend_result / similar_result / analyzers_result / version_result / clear_result / quit_result |

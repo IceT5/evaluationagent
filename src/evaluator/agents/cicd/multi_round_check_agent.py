@@ -58,6 +58,7 @@ class MultiRoundCheckAgent(BaseAgent):
                 },
                 "cicd_retry_result": {},
                 "validation_result": {},
+                "cicd_failure_data": {},
             }
 
         failed_rounds = [f["round"] for f in failures]

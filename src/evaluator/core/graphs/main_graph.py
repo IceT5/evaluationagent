@@ -518,7 +518,6 @@ def _select_ai_output(state: EvaluatorState) -> Dict[str, Any]:
         "ai_report_md": state.get("ai_report_md"),
         "ai_analysis_summary": state.get("ai_analysis_summary"),
         "ai_retry_count": state.get("ai_retry_count", 0),
-        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": state.get("errors", []),
     }
 
@@ -767,8 +766,6 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
         ai_review = state.get("ai_review_result") or {}
         if ai_review.get("needs_retry"):
             retry_count = state.get("ai_reviewer_retry_count", 0)
-            quotas = [10, 7, 5]
-            next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
             issues = [
                 i.get("message", str(i))
                 for i in ai_review.get("issues", [])
@@ -780,7 +777,6 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
                 "previous_warnings": [],
                 "attempt": retry_count + 1,
             }
-            updates["ai_tool_quota_per_item"] = next_quota
 
         updates["ai_retry_count"] = 0
         return updates
@@ -857,7 +853,6 @@ def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
         "ai_report_md": report_md,
         "ai_analysis_summary": ai_summary,
         "ai_retry_count": state.get("ai_retry_count", 0),
-        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": result_errors,
     }
 

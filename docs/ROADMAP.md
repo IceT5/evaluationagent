@@ -60,7 +60,7 @@
 |----|------|--------|------|
 | **AIOrchestrator._run_fallback 绕 LangGraph** | 与「禁止绕过 LangGraph」抵触；CICDOrchestrator 已删该路径并显式禁止，双引擎不对称 | 低（删 fallback 路径） | `ai/orchestrator.py:168-192` vs `cicd/orchestrator.py:326-336` |
 | **reviewer _extract_jobs_by_llm 用 time.sleep** | reviewer 无 interrupt 基础设施，限流退避时 Ctrl+C 无法取消 | 低 | `reviewer_agent.py:605` |
-| **死代码清理** | `SummaryGenerationAgent`(cicd)、`_retry_analysis`/`_supplement_analysis`、`fix/method.py`、AI `SimpleToolUseMonitor`、core 孤儿接口（`analyze_project`/`compare_projects`/`runnable`）、`route_after_review` 死导入 | 低（批量删） | 多处 |
+| **死代码清理** | `_retry_analysis`/`_supplement_analysis`、`fix/method.py`、core 孤儿接口（`analyze_project`/`compare_projects`/`runnable`）、`route_after_review` 死导入（`SummaryGenerationAgent`/AI `SimpleToolUseMonitor` 已于 2026-08-05 批次1/2 清理） | 低（批量删） | 多处 |
 | **版本号多源不一致** | banner 硬编码 `v1.0.0` / `CommandHandler.VERSION=0.2.0` / `/version` 动态 / ARCHITECTURE `3.0.0`，四源不一致 | 低 | `cli/app.py:1926,482,1758` |
 
 ---
@@ -102,7 +102,7 @@
 | 债 | 现状 | 健壮方 | effort |
 |----|------|--------|--------|
 | selective_batch 选择性重试 | AI 有（**缺失 batch 重试**省 token，06-03 从「只补缺失 item」演进）/ CICD 无（整组重跑） | AI | 中 |
-| retry_hint 注入 | AI 有（多轮重跑带问题提示）/ CICD 无（盲重试，即 memory 记的 CICD multi-round blindspot） | AI | 中 |
+| retry_hint 注入 | **已对齐**（2026-08-05 批次2 CICD 补 `cicd_retry_hint`，对齐 AI；注：reviewer 外层路径 `_cicd_prep` 仍未从 `cicd_review_result.issues` 刷 hint，留后续） | — | — |
 | report_contract 契约 | CICD 有（冻结章节）/ AI 无（靠拼接顺序） | CICD | 中 |
 | rounds_data 结构化 | CICD 有（protocol_status/duration）/ AI 无（可观测性弱） | CICD | 中 |
 | 健壮性兜底 | AI summary 有启发式评分 + 字段级 JSON 解析 + 截断修复 / CICD 无（失败即空摘要） | AI | 低-中 |
@@ -115,7 +115,7 @@
 
 | bug | 位置 | 影响 |
 |-----|------|------|
-| AI SimpleToolUseMonitor 幽灵能力链 | `ai_tool_quota_per_item`（state→routes→retry→invocation 全链传递，终点不消费） | 声明了能力却完全不生效；要么接入要么删整条链 |
+| ~~AI SimpleToolUseMonitor 幽灵能力链~~ | 已于 2026-08-05 批次2 清理（删类 + `ai_tool_quota_per_item` 全链 + 修 `max_iterations` 硬编码） | — |
 | cicd_report_md 语义歧义 | live 运行=路径、storage 加载=内容；与 `ai_report_md`（始终内容）不同 | compare/导出消费者易踩坑 |
 | CICD DataExtraction 清空 errors | `data_extraction_agent.py:79` 成功路径写死 `errors:[]` | 抹掉并行/上游累积错误 |
 

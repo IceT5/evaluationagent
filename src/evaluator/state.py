@@ -244,7 +244,7 @@ class EvaluatorState(TypedDict, total=False):
     ai_report_md: Annotated[Optional[str], keep_last]
     ai_retry_count: Annotated[int, keep_last]
     ai_retry_hint: Annotated[Optional[Dict[str, Any]], keep_last]
-    ai_tool_quota_per_item: Annotated[int, keep_last]
+    cicd_retry_hint: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_reviewer_retry_count: Annotated[int, keep_last]
     ai_quality_check_result: Annotated[Optional[Dict], keep_last]
     ai_structural_features: Annotated[Optional[Dict], keep_last]
