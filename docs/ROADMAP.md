@@ -47,7 +47,6 @@
 
 | 项 | 说明 | effort | 证据 |
 |----|------|--------|------|
-| **CICD 选择性重试（harness #5）** | `retry_handling` 计算 4 种 `retry_entry_stage`（reassemble / rerun_batch / rerender_report 等）但子图 `_route_after_retry` 总回 `invoke_multi_round`，batch-only 失败也重跑全 5 轮多轮，浪费 token；AI 已有 `selective_batch` | 中（走 feature-pipeline 细化 retry 路由 + state 重入） | `cicd/orchestrator.py:317-324`；`retry_handling_agent.py:128-169`。**注**：multi_round_check 触发已通 validation_result 桥接工作，非本项缺口 |
 | **monolithic LLMInvocationAgent.run() 与拆分实现重复** | `cicd_rounds_data`/`batch_outputs` 构建逻辑在基类 `run` 与 `LLMBatch.run` 各维护一份（约 300 行），两套 assembly 路径易漂移；AI 侧同问题 | 中 | `cicd/llm_invocation_agent.py:805-1106 vs 1860-2150` |
 | **子图 orchestrator 遇 LLMFatalError 整子图重跑** | `cicd_agent`/`ai_agent` 外层 `max_retries` 导致致命错误仍重跑一次浪费 quota | 中 | `cicd_agent.py:98`；handoff 已知项 |
 | **多轮历史不压缩（harness #1）** | `chat_multi_round` 全量 append 历史，轮次多/响应长时上下文线性增长逼近窗口，长项目有截断风险 | 中-高（风险中高，当前能跑故暂缓） | `llm/client.py:262,281` |

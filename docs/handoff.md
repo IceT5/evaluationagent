@@ -6,7 +6,7 @@
 - 分支：`develop0515`
 - **文档审计完成（2026-08-03）**：基于 session-archive 还原 + 全模块代码核查 + 文档现状审查三视图交叉（10 路采集 workflow + 综合校正），校正了一批文档与代码不符：
   - `CHANGELOG` 补 4 月段（4-19~29，16 commits）+ 6-30 范式接入段 + 7 月遗漏（`7177c5f` storage 数值序、`f4af4f1` AI harness #8/#9/#10）；compare both 孤儿「待修 blocker」改标「已修」
-  - `ARCHITECTURE` 修 CICD 子 Agent 数量/构成（13 类/11 节点）、`LLMInvocationAgent` 非活动节点（基类）、选择性重试子图内不生效、`RetryHandlingAgent` outputs、字段数 145、文件清单补 `fix/`/`llm/`/`utils/`
+  - `ARCHITECTURE` 修 CICD 子 Agent 数量/构成（13 类/11 节点）、`LLMInvocationAgent` 非活动节点（基类）、`RetryHandlingAgent` outputs、字段数 145、文件清单补 `fix/`/`llm/`/`utils/`
   - `CLAUDE.md` 修 metadata 19→21 字段、字段数 145、补 ThreadPoolExecutor 已知例外（background.py）
   - `pitfalls` both 条目加【已修复】+ 新增「CICD retry 多源触发链」条目
   - `docs/specs/fix-cicd-retry-multi-round-blindspot.md` 加复核注（前提错误，待重评）
@@ -15,11 +15,10 @@
 - **双引擎描述重新核查修正（2026-08-03，应设计者反馈「描述不准」）**：原"对称镜像"叙事失真——亲自对比双引擎各阶段代码后发现 core 内多处**双向不对齐**。已改为「共用骨架、领域不同」：新增 ARCHITECTURE §3.7 双引擎差异对照、重写 ROADMAP §五、清理 CLAUDE/README 等残留「对称」表述。核心发现：(1) selective_batch / retry_hint / JSON 健壮性 / 启发式兜底 / check 分键 = **AI 独有**，应回填 CICD；(2) report_contract 契约 / rounds_data 结构化 = **CICD 独有**，应回填 AI；(3) fix 路径**仅 CICD**，AI 走 inline 自愈 + 降 warning；(4) AI batch 键名错位 / SimpleToolUseMonitor 幽灵链 / CICD stage_organization 死代码等被「对称」叙事掩盖的 bug
 - **CICD retry multi_round_check「盲区」经核实不成立**：MultiRoundCheck 失败已由 `validation_result.needs_retry` 桥接触发 `rerun_multi_round`（`multi_round_check_agent.py:76-89` → `retry_handling_agent.py:130-145`）；该 spec 未落地且前提与现码冲突，已加复核注待重评/归档
 - 已落地"特性交付范式"（feature-pipeline + verify-eval-agent + design-reviewer/implementer/code-reviewer + 高风险 hook + pitfalls/handoff），范式产物在 `.claude/`
-- harness 改进候选：#2(tiktoken)/#3(429)/#8(AI tool 超时)/#9(删死代码)/#10(max_attempts 配置化) 已实施；#1/#4/#6/#7/#11 缓或不做；#5（CICD 选择性重试）需设计
+- harness 改进候选：#2(tiktoken)/#3(429)/#8(AI tool 超时)/#9(删死代码)/#10(max_attempts 配置化) 已实施；#1/#4/#6/#7/#11 缓或不做
 - compare 双引擎对齐 + both 单一 save 已落地（commit `ce895fa`/`57b2aee`）；LangSmith trace OOM 已修（`af9e4f2`，默认 hide io）
 
 ## 下一步
-- **#5 CICD 选择性重试（需设计）**：真正缺口是子图内 `_route_after_retry`（`orchestrator.py:317-324`）只看 `requested/exhausted` 总回 `invoke_multi_round`，**不消费 `retry_entry_stage`**——reassemble/rerun_batch/rerender_report 粒度路由不生效，batch-only 失败也重跑全 5 轮多轮。**注意：multi_round_check 触发已通 validation_result 桥接工作，非本项缺口，勿混淆**
 - **完整图 L4 cassette（范式实测候选）**：`tests/fixtures/sample_project/` + `test_l4_blackbox.py` 已就位（最小版）；完整图全量黑盒（cassette replay，调 `create_main_graph().invoke` 验证报告结构契约）仍待录制
 - **已知技术债**（详见 [docs/ROADMAP.md](./ROADMAP.md) 待优化）：
   - `StorageManager.save_project` 全仓零调用 + save/load 无 AI 数据槽位（reporter 绕过直写盘，双引擎持久化不对称）—— high
