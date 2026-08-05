@@ -17,7 +17,6 @@ from evaluator.agents.cicd.analysis_planning_agent import AnalysisPlanningAgent
 from evaluator.agents.cicd.llm_invocation_agent import LLMInvocationAgent
 from evaluator.agents.cicd.result_merging_agent import ResultMergingAgent
 from evaluator.agents.cicd.quality_check_agent import QualityCheckAgent
-from evaluator.agents.cicd.architecture_validation_agent import ArchitectureValidationAgent
 from evaluator.agents.cicd.stage_organization_agent import StageOrganizationAgent
 from evaluator.agents.cicd.report_generation_agent import ReportGenerationAgent
 
@@ -80,12 +79,9 @@ def main():
     state = quality_agent.run(state)
     architecture_json = state.get("architecture_json", {})
     print(f"  architecture.json 层数: {len(architecture_json.get('layers', []))}")
-    
-    # Step 6: 架构验证
-    print("\n[Step 6] 架构验证...")
-    arch_validation_agent = ArchitectureValidationAgent()
-    state = arch_validation_agent.run(state)
-    
+
+    # Step 6: 架构验证（已并入 QualityCheckAgent，见 Step 5）
+
     # Step 7: 阶段组织
     print("\n[Step 7] 阶段组织...")
     stage_org_agent = StageOrganizationAgent(llm=llm)

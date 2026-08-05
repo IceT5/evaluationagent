@@ -5,6 +5,14 @@
 
 ---
 
+## 删/并 Agent 或改落盘路径后，tests/ 的 import 与硬编码路径不会被自动发现（回归静默逃过四层验证）
+- **症状**：`pytest tests/` 全绿，但实际有两个测试文件已坏：`tests/test_full_analysis.py` collection 即 `ImportError`（被 pytest 在更外层 try/except 吞了，不显眼）；`tests/agents/cicd/test_cicd_agents.py::test_run_persists_architecture_json` 跑过但断言的 `tmp_path/"architecture.json"` 不存在（实际写在 `tmp_path/"cicd"/"architecture.json"`）。**verify L4 黑盒门不经这些测试路径，bug 全部逃过**。
+- **根因**：先前 commit `ad7a926` 把 `ArchitectureValidationAgent` 删并入 `QualityCheckAgent`，并修改了 architecture.json 的落盘路径到 `cicd/` 子目录——但**未同步 grep `tests/` 里的 import 与硬编码路径**。这正撞上 CLAUDE.md memory `feedback_cli_parse_contract` 记的同类缺口：「verify L4 黑盒门不经 <某层>，<该层> bug 会逃过四层验证」——这里被逃过的是 tests/ 集合层。
+- **修法/教训**：**删/并/重命名 Agent、模块，或改任何落盘路径后，必须** `grep -rn "<OldClassName>\|<old_path>" tests/`，逐一确认 import、断言路径、fixtures 同步。仅跑 `pytest` 不够——collection 错误若被外层吞掉，单个文件坏掉也不显眼；要观察「收集到的用例数」是否异常下降。**对称扩展**既有教训「改 base 层/状态字段必须 grep 全部调用点」：删 Agent 是它的镜像（src 侧删，tests 侧也要跟删）。CLAUDE.md「添加新 Agent」流程有「更新 ARCHITECTURE.md」，但**删 Agent 没有对称的「更新 tests/」步骤**——这是个流程 gap，靠本条 pitfalls 兜。
+- **ref**：commit `ad7a926`（删 ArchitectureValidationAgent）；`tests/test_full_analysis.py`（删 import + Step 6）；`tests/agents/cicd/test_cicd_agents.py:294`（路径修正）；CHANGELOG 2026-08-05「commit 产出契约门 + 测试修复」
+
+---
+
 ## LangGraph state 字段从未被写入时读作 0，state.get("k", default) 静默返回 0（CICD retry max_retries 早耗尽根因）【已修复 2026-08-04】
 - **症状**：`/analyze` 大体量项目（如 pytorch）时 MultiRoundCheck 失败后 CICD retry **只跑 1 次**就退出（"[FAIL] CICDAnalysis: check 重试耗尽 (1 次)，退出子图"），不生成报告；reviewer 永远强制 pass（不触发 fix/retry）。CICD retry 多版本"从未真正工作过"。**纯静默失效**：无报错、无异常、无 TypeError。
 - **根因**：`state.max_retries`（`state.py:186`，`Annotated[int, keep_last]`）是 LangGraph int channel，但 cli `initial_state`（`cli/app.py` ~15 处）**从不写入它**（`grep -rn '"max_retries"\s*:' src/evaluator` 全项目无 dict-literal 写入点，只有声明 + 本地变量赋值）。未赋值的 int channel 在 state dict 中表现为 **0**（机制未核对 LangGraph 源码，标 UNVERIFIED；但行为实测确定——若为 None 则 `1 > None` 抛 TypeError 而崩，实测是 `exhausted=True` 不崩，故值必为数值 0）。`retry_handling_agent.py:172` 与 `reviewer_agent.py:915` 用 `state.get("max_retries", 3)` 读——**`dict.get` 对"键存在、值=0"返回 0，不用默认 3** → retry 首次失败 `1 > 0` 即耗尽；reviewer `0 >= 0` 永远 pass。对照：AI 侧 `ai_retry_handling_agent.py:37`、`orchestrator_agent.py:169/235` 直接读 `config.max_retries`，**无此 bug**。

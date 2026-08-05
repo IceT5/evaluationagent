@@ -1,5 +1,34 @@
 # Changelog - 更新日志
 
+## 2026-08-05 — commit 产出契约门（hook 基建）+ 测试修复 + L1 收窄
+
+> 治理/基建，scope: `.claude/hooks/guard_contract.py`（新）+ `.claude/settings.json` + `.claude/skills/verify-eval-agent/SKILL.md` + `tests/`。**不触 `src/`**。独立 review `docs/reviews/test-fixes-contract-guard.md` verdict=pass。**本次无 Agent / 状态字段变更**——ARCHITECTURE.md / README 无需同步（CLAUDE.md「护栏」段已前瞻性描述本契约门）。
+
+### 🛡️ 改动
+- **commit 产出契约门（新 PreToolUse hook）**：`.claude/hooks/guard_contract.py`——`git commit` 命令含 `src/` 改动时强制检查 staged 中齐 `docs/specs/` + 测试证据 + `docs/reviews/`，缺则 `exit 2` 拦截；非 `git commit` / 不含 `src/` 即放行（开销极小）。在 `.claude/settings.json` 注册 matcher=Bash。给「特性交付范式」的产出落盘可追溯要求兜底，弥补 verify L4 黑盒门不经 CLI/git 层、解析与流程遵循 bug 会逃过四层验证的缺口。
+- **verify-eval-agent L1 收窄**：`SKILL.md` L1 由全量 `ruff check src/` 改为「只校本次改动的 `src/**/*.py`（tracked 改动 + untracked 新增）」，与 L3 对称 audit 同口径；`changed` 为空走 vacuous-PASS。原因：`src/` 存量 baseline 噪音大，全量扫会把无关存量问题算成回归——L1 本意是「本次没引入静态问题」，不是「清理全仓历史」。
+- **测试修复**（实为修先前的回归，非本批新功能）：
+  - `tests/test_full_analysis.py`：删 `ArchitectureValidationAgent` import + Step 6（该 Agent 在 commit `ad7a926` 已删并入 `QualityCheckAgent`，原 import 让本文件 collection 即 `ImportError`）。`ArchitectureValidationAgent` 在 ARCHITECTURE.md / README / CLAUDE.md 已无残留引用，无需文档同步。
+  - `tests/agents/cicd/test_cicd_agents.py:294`：`tmp_path/"architecture.json"` → `tmp_path/"cicd"/"architecture.json"`，对齐 `quality_check_agent.py` HEAD 实际写入路径（`cicd_dir / "architecture.json"`）。
+- **顺带落盘既有基建**（先前 untracked，被 docs 引用为实证脚本/workflow 编排）：
+  - `.claude/scripts/`：`export_history.py` / `export_transcripts.py` / `render_folded_preview.py` / `render_tooluse_preview.py` / `verify_retry_*.py`（4 个）。被 `docs/pitfalls.md`、`docs/specs/fix-cicd-retry-max-retries-zero.md`、`docs/specs/feature-supplement-fold.md` 引用。
+  - `.claude/workflows/implement-verify-review.wf.js`：CLAUDE.md「触发确定性核心段」已引用的 workflow 编排脚本。
+
+### 🧪 验证
+- L1：本次未动 `src/`，按收窄后口径 vacuous-PASS
+- L2：`pytest tests/agents/cicd/test_cicd_agents.py::TestQualityCheckAgent::test_run_persists_architecture_json` PASSED；`python -c "import tests.test_full_analysis"` OK（无 ImportError）
+- L3：`safe_run` grep 干净（仅 `base_agent.py:272 self.run(state)` safe_run 内部合法 + main_graph.py docstring 文字）；状态契约 OK；本批不触双引擎对称
+- L4：本批无 `src/` 改动，黑盒门 N/A
+- 独立 review：`docs/reviews/test-fixes-contract-guard.md` verdict=pass，0 blockers
+
+### 📌 落盘但未实施（防误判为已完成）
+- `docs/specs/batch2-override-window.md`：**批次2 规划 spec**（1b 删 `SimpleToolUseMonitor` 幽灵链 + 2-retry_hint CICD 对齐 AI + 6-adjacent `cicd_failure_data` 陈旧 bug），合并三项触 `state.py`/`main_graph.py`/`routes.py` 改动到一个 override 窗口。**本批仅落盘 spec + 评审意见处理，未实施任何 src/ 改动**——实施是下一独立 commit（需 `python .claude/hooks/debug_override.py` 开 60min override 窗口）。
+
+### 🟢 review 非阻塞建议（不在本批处理，留作后续）
+- `.claude/.debug-override`（debug_override.py 的 TTL 令牌）未在 `.gitignore`，有误提交风险——建议加入。
+- `guard_contract.py:47` `"test" in f.lower()` 过宽（会匹配 `protest.md` / `latest.md` 等）——建议收紧为 `f.startswith("tests/")` 或 `test_*.py`/`*_test.py` 正则。
+- `guard_contract.py` 仅识别命令字面子串 `"git commit"`，`gh` / 别名 / 其他工具提交会绕过——作护栏可接受，记一笔。
+
 ## 2026-08-05 — 批次1 死代码清理（1a + 1c + 3）
 
 > refactor，scope: Agent（`ai_llm_invocation_agent` / `cicd/stage_organization_agent` / `cicd/report_generation_agent` / `ai/orchestrator`）+ test。**不触高风险模块**。走 feature-pipeline refactor 链（`implement-verify-review` workflow：verify 四层全 PASS + code-reviewer pass）。spec `docs/specs/cleanup-dead-code-batch1.md`，review `docs/reviews/cleanup-dead-code-batch1.md`。

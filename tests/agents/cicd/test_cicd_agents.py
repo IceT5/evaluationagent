@@ -291,7 +291,7 @@ class TestQualityCheckAgent:
 
         assert result["validation_result"]["valid"] is True
 
-        persisted_path = tmp_path / "architecture.json"
+        persisted_path = tmp_path / "cicd" / "architecture.json"
         persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
         persisted_labels = {node["label"] for node in persisted["layers"][0]["nodes"]}
 
