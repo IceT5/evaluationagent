@@ -1,2 +1,0 @@
-# 此目录存放特性交付的 spec（设计/实施文档）：docs/specs/<feature>.md
-# 由 feature-pipeline session 段第 6 步落盘；commit 产出契约门检查此目录。

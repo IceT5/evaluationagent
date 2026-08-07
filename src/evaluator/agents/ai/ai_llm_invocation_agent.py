@@ -40,46 +40,13 @@ def _get_tool_use_timeout() -> int:
         return 300
 
 
-class SimpleToolUseMonitor:
-    """Tool Use 监控器：配额限制 + 重复检测"""
-
-    def __init__(self, total_items: int, max_per_item: int = 20):
-        self.max_per_item = max_per_item
-        self.max_total = total_items * 15
-        self.item_call_count: Dict[str, int] = {}
-        self.total_calls = 0
-        self.call_history: List[Dict] = []
-
-    def check_before_call(self, item_name: str, tool_name: str, args: Dict) -> tuple:
-        count = self.item_call_count.get(item_name, 0)
-        if count >= self.max_per_item:
-            return False, f"{item_name} 已达配额上限 ({self.max_per_item} 次)", None
-        if self.total_calls >= self.max_total:
-            return False, f"整个 batch 已达配额上限 ({self.max_total} 次)", None
-        sig = (item_name, tool_name, json.dumps(args, sort_keys=True))
-        for h in self.call_history:
-            if h["signature"] == sig:
-                return False, "重复查询", h.get("result")
-        return True, "", None
-
-    def record_call(self, item_name: str, tool_name: str, args: Dict, result: Any):
-        self.item_call_count[item_name] = self.item_call_count.get(item_name, 0) + 1
-        self.total_calls += 1
-        self.call_history.append({
-            "item": item_name,
-            "tool": tool_name,
-            "args": args,
-            "signature": (item_name, tool_name, json.dumps(args, sort_keys=True)),
-            "result": result,
-        })
-
-    def get_stats(self) -> Dict:
-        return {
-            "total_calls": self.total_calls,
-            "items_analyzed": len(self.item_call_count),
-            "avg_calls_per_item": sum(self.item_call_count.values()) / len(self.item_call_count) if self.item_call_count else 0,
-        }
-
+def _get_max_iterations() -> int:
+    """获取 Tool Use 最大迭代次数（对齐 CICD 读取 config.batch_tool_use_max_iterations）"""
+    try:
+        from evaluator.config import config
+        return config.batch_tool_use_max_iterations if config else 15
+    except (ImportError, AttributeError):
+        return 15
 
 
 class AILLMInvocationAgent(BaseAgent):
@@ -123,7 +90,6 @@ class AILLMInvocationAgent(BaseAgent):
             self._tool_cache = {}
 
         retry_hint = state.get("ai_retry_hint")
-        quota_per_item = state.get("ai_tool_quota_per_item", 20)
 
         # Step 1: Execute 3 main rounds (continuous conversation)
         main_rounds = state.get("ai_main_rounds", [])
@@ -144,7 +110,7 @@ class AILLMInvocationAgent(BaseAgent):
 
         batch_outputs = self._execute_batches(
             llm, batch_inputs, ai_data, project_path,
-            quota_per_item, retry_hint,
+            retry_hint,
             system_prompt=system_prompt,
         )
 
@@ -216,7 +182,7 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _execute_batches(
         self, llm: Any, batch_inputs: List[Dict], ai_data: Dict,
-        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        project_path: str, retry_hint: Optional[Dict],
         system_prompt: str = "",
     ) -> Dict[str, Any]:
         """执行 batch 分析（并发）"""
@@ -225,7 +191,7 @@ class AILLMInvocationAgent(BaseAgent):
 
         def _run_batch(batch_input: Dict) -> Dict:
             return self._run_single_batch_with_retry(
-                llm, batch_input, ai_data, project_path, quota_per_item, retry_hint,
+                llm, batch_input, ai_data, project_path, retry_hint,
                 system_prompt=system_prompt,
             )
 
@@ -298,7 +264,7 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _run_single_batch_with_retry(
         self, llm: Any, batch_input: Dict, ai_data: Dict,
-        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        project_path: str, retry_hint: Optional[Dict],
         system_prompt: str = "",
     ) -> Dict:
         """执行单个 batch（含 Tool Use），带外层重试保护
@@ -315,7 +281,7 @@ class AILLMInvocationAgent(BaseAgent):
             try:
                 return self._run_single_batch_core(
                     llm, batch_input, ai_data, project_path,
-                    quota_per_item, retry_hint, system_prompt
+                    retry_hint, system_prompt
                 )
             except InterruptException:
                 raise
@@ -351,7 +317,7 @@ class AILLMInvocationAgent(BaseAgent):
 
     def _run_single_batch_core(
         self, llm: Any, batch_input: Dict, ai_data: Dict,
-        project_path: str, quota_per_item: int, retry_hint: Optional[Dict],
+        project_path: str, retry_hint: Optional[Dict],
         system_prompt: str = "",
     ) -> Dict:
         """执行单个 batch 的核心逻辑（不含重试）"""
@@ -384,7 +350,7 @@ class AILLMInvocationAgent(BaseAgent):
             initial_prompt=prompt,
             tools=tools,
             system_prompt=system_prompt,
-            max_iterations=15,
+            max_iterations=_get_max_iterations(),
             timeout=_get_tool_use_timeout(),
         )
 
@@ -752,7 +718,7 @@ class AILLMBatchAgent(AILLMInvocationAgent):
             description="执行 AI batch 分析（batch only）",
             category="analysis",
             inputs=["ai_strategy", "ai_batch_inputs", "ai_data", "ai_main_system_prompt"],
-            outputs=["ai_batch_outputs_data", "ai_llm_responses", "ai_item_summary_cards"],
+            outputs=["ai_batch_outputs_data", "ai_llm_responses"],
         )
 
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
@@ -762,7 +728,6 @@ class AILLMBatchAgent(AILLMInvocationAgent):
             return {
                 **state,
                 "ai_batch_outputs_data": {"responses": [], "batch_results": []},
-                "ai_item_summary_cards": [],
             }
 
         llm = self.llm
@@ -771,11 +736,9 @@ class AILLMBatchAgent(AILLMInvocationAgent):
                 **state,
                 "errors": state.get("errors", []) + ["AIInvoke: LLM 客户端未初始化"],
                 "ai_batch_outputs_data": {"responses": [], "batch_results": []},
-                "ai_item_summary_cards": [],
             }
 
         retry_hint = state.get("ai_retry_hint")
-        quota_per_item = state.get("ai_tool_quota_per_item", 20)
         system_prompt = state.get("ai_main_system_prompt", "")
 
         # Execute batch
@@ -809,36 +772,16 @@ class AILLMBatchAgent(AILLMInvocationAgent):
 
         batch_outputs = self._execute_batches(
             llm, batch_inputs, ai_data, project_path,
-            quota_per_item, retry_hint,
+            retry_hint,
             system_prompt=system_prompt,
         )
-
-        # Extract summary cards from batch outputs
-        item_summary_cards = []
-        for batch_result in batch_outputs.get("batch_results", []):
-            cards = batch_result.get("summary_cards", [])
-            if cards:
-                item_summary_cards.extend(cards)
 
         # Combine with existing round responses
         existing_responses = state.get("ai_llm_responses", [])
         all_responses = existing_responses + batch_outputs.get("responses", [])
 
-        # 选择性重试模式：合并新的 cards 到已有的 cards
-        existing_cards = state.get("ai_item_summary_cards", [])
-        if retry_result.get("retry_mode") == "selective_batch" and existing_cards:
-            # 移除已有的缺失 items 的 cards，然后合并新的
-            existing_card_names = {c.get("name") for c in existing_cards}
-            new_card_names = {c.get("name") for c in item_summary_cards}
-            # 保留已有的非缺失 items 的 cards
-            merged_cards = [c for c in existing_cards if c.get("name") not in new_card_names]
-            merged_cards.extend(item_summary_cards)
-            item_summary_cards = merged_cards
-            print(f"  [AIInvoke] 合并后 summary cards 数量: {len(merged_cards)}")
-
         return {
             **state,
             "ai_batch_outputs_data": batch_outputs,
             "ai_llm_responses": all_responses,
-            "ai_item_summary_cards": item_summary_cards,
         }

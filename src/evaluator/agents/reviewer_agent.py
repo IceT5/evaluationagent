@@ -912,7 +912,7 @@ class ReviewerAgent(BaseAgent):
 
         self._print_issues_detail(all_issues)
 
-        max_retries = (state or {}).get("max_retries", 3)
+        max_retries = config.max_retries if config and HAS_CONFIG else 3
         cicd_retry_count = (state or {}).get("cicd_retry_count", 0)
 
         if cicd_retry_count >= max_retries:

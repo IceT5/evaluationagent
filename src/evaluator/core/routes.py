@@ -559,9 +559,6 @@ def prepare_ai_retry(state: EvaluatorState) -> Dict[str, Any]:
     ai_review_result = state.get("ai_review_result") or {}
     retry_count = state.get("ai_reviewer_retry_count", 0)
 
-    quotas = [10, 7, 5]
-    next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
-
     # 提取 message 字符串，过滤 warning 级别
     issues = [
         i.get("message", str(i))
@@ -576,5 +573,4 @@ def prepare_ai_retry(state: EvaluatorState) -> Dict[str, Any]:
             "previous_warnings": [],
             "attempt": retry_count + 1,
         },
-        "ai_tool_quota_per_item": next_quota,
     }

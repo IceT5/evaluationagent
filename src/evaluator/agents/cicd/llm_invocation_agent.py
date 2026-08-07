@@ -325,6 +325,53 @@ def _clean_incremental_markdown(text: str) -> str:
     return text.strip()
 
 
+def _attach_supplements_to_workflow_details(
+    workflow_details_data: Dict[str, Any],
+    batch_responses: List[Dict[str, Any]],
+) -> Dict[str, int]:
+    """把 Phase B entity_tool_outputs 补证回挂到 workflow_details_data.workflow_entries[wf].detail_markdown。
+
+    遍历 batch_responses（原始，含 entity_tool_outputs），对每个 entity_type=="workflow"
+    的补证，经 _clean_incremental_markdown 清洗后，按 name 匹配 workflow_entries 追加
+    "**补证内容（Tool Use）**" 段落。
+
+    Args:
+        workflow_details_data: 结构化真相源（workflow_entries 须已组装完毕）
+        batch_responses: _hybrid_batch_call 原始返回（每个含 prompt_path + entity_tool_outputs）
+
+    Returns:
+        {"hit": 命中 workflow 数, "miss": 未命中数, "chars": 清洗后总字符数}
+    """
+    entries = workflow_details_data.get("workflow_entries", {})
+    hit = miss = chars = 0
+    for resp in batch_responses or []:
+        # 空防御：batch_tool_use_enabled=false 时无 entity_tool_outputs 键
+        for eto in (resp.get("entity_tool_outputs") or []):
+            if eto.get("entity_type") != "workflow":
+                continue
+            incremental = (eto.get("incremental_markdown") or "").strip()
+            if not incremental:
+                continue
+            wf_name = eto.get("name") or ""
+            if not wf_name:
+                # entity_id 格式为 "workflow:xxx.yml"，name 直接是文件名
+                eid = eto.get("entity_id") or ""
+                wf_name = eid.removeprefix("workflow:") if eid.startswith("workflow:") else eid
+            if not wf_name or wf_name not in entries:
+                miss += 1
+                continue
+            cleaned = _clean_incremental_markdown(incremental)
+            if not cleaned:
+                continue
+            existing = entries[wf_name].get("detail_markdown", "")
+            entries[wf_name]["detail_markdown"] = (
+                existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + cleaned
+            )
+            hit += 1
+            chars += len(cleaned)
+    return {"hit": hit, "miss": miss, "chars": chars}
+
+
 def _extract_batch_workflow_details(response: str) -> Dict[str, Dict[str, Any]]:
     """从 batch markdown 中提取 workflow 详情。"""
     workflow_details: Dict[str, Dict[str, Any]] = {}
@@ -1009,29 +1056,13 @@ class LLMInvocationAgent(BaseAgent):
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
 
-                # B4: 把 entity_tool_outputs 里的 incremental_markdown 回挂到对应 workflow 的 detail_markdown
+                # B4: 回挂补证（共享函数，与 LLMBatchAgent 一致）
                 orig_response = next(
                     (r for r in responses if r.get("prompt_path") == prompt_path),
                     None,
                 )
                 if orig_response:
-                    for eto in orig_response.get("entity_tool_outputs") or []:
-                        if eto.get("entity_type") != "workflow":
-                            continue
-                        incremental = (eto.get("incremental_markdown") or "").strip()
-                        if not incremental:
-                            continue
-                        wf_name = eto.get("name") or ""
-                        # entity_id 格式为 "workflow:xxx.yml"，name 直接是文件名
-                        if not wf_name:
-                            eid = eto.get("entity_id") or ""
-                            wf_name = eid.removeprefix("workflow:") if eid.startswith("workflow:") else eid
-                        if wf_name and wf_name in workflow_details_data["workflow_entries"]:
-                            entry = workflow_details_data["workflow_entries"][wf_name]
-                            existing = entry.get("detail_markdown", "")
-                            cleaned = _clean_incremental_markdown(incremental)
-                            entry["detail_markdown"] = existing.rstrip() + "\n\n**补证内容（Tool Use）**\n\n" + cleaned
-                            print(f"  [B4] 回挂 entity_tool_outputs → {wf_name} (+{len(cleaned)} 字符)")
+                    _attach_supplements_to_workflow_details(workflow_details_data, [orig_response])
 
         if not script_analysis_data["scripts_section_markdown"]:
             script_analysis_data["scripts_section_markdown"] = "## 脚本目录索引\n\n未检测到独立脚本文件。\n"
@@ -1189,13 +1220,23 @@ class LLMInvocationAgent(BaseAgent):
         self,
         rounds: List[str],
         system_prompt: str = "",
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """执行多轮对话
-        
+
         Args:
             rounds: 轮次 prompt 列表
             system_prompt: 系统提示
+            retry_hint: 上次分析的问题提示（对齐 ai_llm_invocation_agent.py:177-179），注入到 Round 0
         """
+        # Inject retry hint into Round 0（对齐 ai_llm_invocation_agent.py:177-179）
+        if retry_hint and rounds:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+            rounds = [rounds[0] + hint_text] + list(rounds[1:])
+            print(f"  [Multi-Round] 注入 retry_hint ({len(retry_hint.get('previous_issues', [])[:5])} 条问题) 到 Round 0")
+
         print(f"  [Multi-Round] 开始 {len(rounds)} 轮对话...")
         
         # 使用 get_stream_writer 输出进度（Studio 可接收）
@@ -1250,11 +1291,22 @@ class LLMInvocationAgent(BaseAgent):
                 "index": 0,
             }
     
-    def _parallel_calls(self, prompt_files: List[str]) -> List[Dict[str, Any]]:
+    def _parallel_calls(
+        self,
+        prompt_files: List[str],
+        retry_hint: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """并发 LLM 调用（使用统一并发工具）
-        
+
         自动关联LangSmith trace，保留重试机制。
         """
+        # 拼接 retry_hint 文本（对齐 ai_llm_invocation_agent.py:177-179）
+        hint_text = ""
+        if retry_hint:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+
         prompts = []
         skipped_files = []
         for pf in prompt_files:
@@ -1263,7 +1315,7 @@ class LLMInvocationAgent(BaseAgent):
                     with open(pf, 'r', encoding='utf-8') as f:
                         prompts.append({
                             'path': pf,
-                            'content': f.read()
+                            'content': f.read() + hint_text
                         })
                 except Exception as e:
                     print(f"  [LLM] 警告：无法读取文件 {pf}: {str(e)}")
@@ -1274,7 +1326,7 @@ class LLMInvocationAgent(BaseAgent):
 
         if not prompts:
             return []
-        
+
         print(f"  [LLM] 并发调用 {len(prompts)} 个 prompt...")
         
         # 使用 get_stream_writer 输出进度（Studio 可接收）
@@ -1318,6 +1370,7 @@ class LLMInvocationAgent(BaseAgent):
         enable_tool_use: bool = True,
         project_path: str = "",
         batch_inputs: List[Dict[str, Any]] = None,
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """混合模式批次调用：静态 Prompt + 可选 Tool Use
 
@@ -1327,6 +1380,7 @@ class LLMInvocationAgent(BaseAgent):
             enable_tool_use: 是否启用 Tool Use（默认 True）
             project_path: 项目路径
             batch_inputs: 批次元数据列表（包含 tool_requirement）
+            retry_hint: 上次分析的问题提示，注入到每个 batch 的 prompt
 
         Returns:
             响应列表
@@ -1334,7 +1388,7 @@ class LLMInvocationAgent(BaseAgent):
         # 如果未启用 Tool Use，直接使用静态 Prompt 模式
         if not enable_tool_use or not (HAS_CONFIG and config and config.batch_tool_use_enabled):
             print(f"  [Hybrid] Tool Use 未启用，使用纯静态 Prompt 模式")
-            return self._parallel_calls(prompt_files)
+            return self._parallel_calls(prompt_files, retry_hint)
 
         # 建立 path -> batch_meta 映射
         batch_inputs = batch_inputs or []
@@ -1394,6 +1448,7 @@ class LLMInvocationAgent(BaseAgent):
                     index,
                     total,
                     prompt_data.get('meta', {}),
+                    retry_hint,
                 )
             return task
 
@@ -1440,6 +1495,7 @@ class LLMInvocationAgent(BaseAgent):
         index: int,
         total: int,
         batch_meta: Dict[str, Any] = None,
+        retry_hint: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """两阶段批次调用：先静态主输出，再做工具补证。
 
@@ -1451,11 +1507,19 @@ class LLMInvocationAgent(BaseAgent):
             index: 当前批次索引
             total: 总批次数
             batch_meta: 批次元数据（包含 phase_b_entities）
+            retry_hint: 上次分析的问题提示（对齐 ai_llm_invocation_agent.py:177-179），拼接到 Phase A prompt
         """
         max_retries = get_max_retries()
         retry_delay_base = get_retry_base_delay()
         batch_meta = batch_meta or {}
         phase_b_entities = batch_meta.get("phase_b_entities", []) or []
+
+        # Phase A 前：若 retry_hint 则拼接到 prompt（对齐 ai_llm_invocation_agent.py:177-179）
+        if retry_hint:
+            hint_text = "\n\n## 上次分析存在以下问题，请特别注意：\n"
+            for issue in retry_hint.get("previous_issues", [])[:5]:
+                hint_text += f"- {issue}\n"
+            prompt = prompt + hint_text
 
         for attempt in range(max_retries):
             if HAS_INTERRUPT and interrupt_controller and interrupt_controller.is_interrupted():
@@ -1835,7 +1899,8 @@ class LLMMultiRoundAgent(LLMInvocationAgent):
 
         # 执行多轮对话
         try:
-            main_response = self._execute_multi_round(main_rounds, main_system_prompt)
+            retry_hint = state.get("cicd_retry_hint")
+            main_response = self._execute_multi_round(main_rounds, main_system_prompt, retry_hint)
         except InterruptException:
             raise
         except Exception as e:
@@ -1986,10 +2051,12 @@ class LLMBatchAgent(LLMInvocationAgent):
         # 执行 batch
         enable_tool_use = HAS_CONFIG and config and config.batch_tool_use_enabled
         project_path = state.get("project_path") or ""
+        retry_hint = state.get("cicd_retry_hint")
 
         try:
             batch_responses = self._hybrid_batch_call(
-                batch_files, ci_data, enable_tool_use, project_path, batch_inputs
+                batch_files, ci_data, enable_tool_use, project_path, batch_inputs,
+                retry_hint=retry_hint,
             )
         except InterruptException:
             raise
@@ -2079,6 +2146,15 @@ class LLMBatchAgent(LLMInvocationAgent):
             else:
                 workflow_details = _extract_batch_workflow_details(batch_response)
                 workflow_details_data["workflow_entries"].update(workflow_details)
+
+        # [fix] 回挂 Phase B 补证到 workflow_details_data（结构化真相源）
+        # 必须遍历原始 batch_responses（含 entity_tool_outputs），非 cicd_batch_outputs_data
+        supp = _attach_supplements_to_workflow_details(workflow_details_data, batch_responses)
+        if supp["hit"] or supp["miss"]:
+            print(
+                f"  [Batch] 补证回挂: 命中 {supp['hit']} / 未命中 {supp['miss']} workflow, "
+                f"+{supp['chars']} 字符"
+            )
 
         # 填充默认值
         if not script_analysis_data["scripts_section_markdown"]:

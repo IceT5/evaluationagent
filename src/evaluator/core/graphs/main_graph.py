@@ -518,7 +518,6 @@ def _select_ai_output(state: EvaluatorState) -> Dict[str, Any]:
         "ai_report_md": state.get("ai_report_md"),
         "ai_analysis_summary": state.get("ai_analysis_summary"),
         "ai_retry_count": state.get("ai_retry_count", 0),
-        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": state.get("errors", []),
     }
 
@@ -565,6 +564,18 @@ def _cicd_prep(state: EvaluatorState) -> EvaluatorState:
         if cicd_review.get("needs_retry"):
             retry_updates = prepare_cicd_reviewer_retry(state)
             updates.update(retry_updates)
+            # 补设 cicd_retry_hint（镜像 _ai_prep reviewer 外层路径，对齐 AI：
+            # reviewer 触发外层重试时把上轮问题带给 LLM，避免 CICD 盲重试）
+            retry_count = state.get("cicd_reviewer_retry_count", 0)
+            issues = [
+                i.get("message", str(i))
+                for i in cicd_review.get("issues", [])
+                if i.get("severity") != "warning"
+            ]
+            updates["cicd_retry_hint"] = {
+                "previous_issues": issues[:5],
+                "attempt": retry_count + 1,
+            }
         else:
             updates["cicd_retry_count"] = 0
 
@@ -767,8 +778,6 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
         ai_review = state.get("ai_review_result") or {}
         if ai_review.get("needs_retry"):
             retry_count = state.get("ai_reviewer_retry_count", 0)
-            quotas = [10, 7, 5]
-            next_quota = quotas[min(retry_count + 1, len(quotas) - 1)]
             issues = [
                 i.get("message", str(i))
                 for i in ai_review.get("issues", [])
@@ -780,7 +789,6 @@ def _ai_prep(state: EvaluatorState) -> EvaluatorState:
                 "previous_warnings": [],
                 "attempt": retry_count + 1,
             }
-            updates["ai_tool_quota_per_item"] = next_quota
 
         updates["ai_retry_count"] = 0
         return updates
@@ -857,7 +865,6 @@ def _ai_finalize_impl(state: EvaluatorState) -> EvaluatorState:
         "ai_report_md": report_md,
         "ai_analysis_summary": ai_summary,
         "ai_retry_count": state.get("ai_retry_count", 0),
-        "ai_tool_quota_per_item": state.get("ai_tool_quota_per_item", 0),
         "errors": result_errors,
     }
 

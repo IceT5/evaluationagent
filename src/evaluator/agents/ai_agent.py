@@ -166,6 +166,5 @@ class AIAgent(BaseAgent):
             "ai_report_md": result_state.get("ai_report_md"),
             "ai_analysis_summary": result_state.get("ai_analysis_summary"),
             "ai_retry_count": result_state.get("ai_retry_count", 0),
-            "ai_tool_quota_per_item": result_state.get("ai_tool_quota_per_item", 0),
             "errors": state.get("errors", []) + result_errors,
         }

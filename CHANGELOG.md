@@ -1,5 +1,132 @@
 # Changelog - 更新日志
 
+## 2026-08-05 — _cicd_prep reviewer 外层路径补 cicd_retry_hint（批次2 遗留修复）
+
+> bugfix，scope: `main_graph.py`（**高风险**）。补全 2-retry_hint 双引擎对齐：reviewer 外层重试时从 `cicd_review_result.issues` 刷 `cicd_retry_hint`（镜像 `_ai_prep:775-779`）。spec `docs/specs/fix-cicd-prep-retry-hint.md`，review `docs/reviews/fix-cicd-prep-retry-hint.md`。
+
+### 🎯 改动
+- `main_graph.py` `_cicd_prep`：reviewer 外层重试分支补设 `cicd_retry_hint={previous_issues[:5], attempt}`，对齐 `_ai_prep`。修 CICD reviewer 触发外层重试时 LLM 拿不到新鲜 reviewer 反馈（盲重试）
+
+### 🧪 验证（四层全 PASS + review pass）
+- L1: ruff 无新错（1 既有 baseline）；L2: `143 passed`；L4: 黑盒门 `3 passed`
+- code-reviewer: verdict=pass，0 blockers（镜像正确、计数器时机对、issues 结构一致）
+
+## 2026-08-05 — 批次2 src 实施（独立 Agent 人工介入，1b+2-retry_hint+6-adjacent）
+
+> refactor(1b) + feature(2-retry_hint, needs_symmetry) + bugfix(6-adjacent)，scope: `state.py`/`main_graph.py`/`routes.py`（**高风险**）+ ai/cicd agents。`implement-verify-review` workflow 两次空跑（implementer 未产出 src），**人工派独立 Agent（general-purpose，直收 prompt + grep 定位）实施成功**。spec `docs/specs/batch2-override-window.md`，review `docs/reviews/batch2-override-window.md`（verdict=pass）。
+
+### 🎯 改动（9 src 文件，三项合并 override 窗口）
+- **1b 删 SimpleToolUseMonitor 幽灵链 + 修 max_iterations**：删零实例化 `SimpleToolUseMonitor` 类 + `ai_tool_quota_per_item` 全链（~10 处）；抽 `_get_max_iterations()` helper（对齐 `_get_tool_use_timeout`），修 AI `max_iterations` 硬编码 15（现读 `config.batch_tool_use_max_iterations`，env var 对 AI 生效）
+- **2-retry_hint CICD 补 retry_hint**（对齐 AI）：`state` 加 `cicd_retry_hint`；`cicd/retry_handling_agent` 组装 `{previous_issues, attempt}`；`cicd/llm_invocation` 注入（`_execute_multi_round` rounds[0] + `_parallel_calls` + `_two_stage_batch_call_single` Phase A，`[:5]` 截断）。治 CICD multi-round blindspot（盲重试）
+- **6-adjacent cicd_failure_data 陈旧 bug 修复**：`multi_round_check` 通过分支补清 `cicd_failure_data={}`，修 MultiRoundCheck 通过后 build_batch_input 失败误判 `retry_mode=graph_guard/rerun_batch`
+
+### 🧪 验证（四层全 PASS + review pass）
+- L1: ruff 无新增（28 errors 既有 baseline）；`_get_max_iterations` helper 正确
+- L2: pytest `143 passed`
+- L3: `safe_run` grep 干净（仅 `base_agent.py:272 self.run`）；状态契约 OK；双引擎对称（CICD retry_hint 对齐 AI 3 注入点）
+- L4: 黑盒门 `3 passed`（graph.invoke + FakeLLMClient 结构契约）
+- code-reviewer: verdict=pass，0 blockers
+
+### 🟡 非阻塞（后续批次）
+- `_cicd_prep` 未从 `cicd_review_result.issues` 刷 `cicd_retry_hint`（reviewer 外层重试路径，对齐 `_ai_prep` 不完整）——内层路径已对齐，外层留后续
+
+### 📌 附带（workflow 空跑教训）
+- pitfalls 新增：`implement-verify-review` workflow 在 implementer 空跑时仍 fan-out verify→review→doc-sync（本次人工介入绕过；workflow 应在 implementer 返回后断言 src diff 非空，空则 abort 回人工）
+
+## 2026-08-05 — commit 产出契约门（hook 基建）+ 测试修复 + L1 收窄
+
+> 治理/基建，scope: `.claude/hooks/guard_contract.py`（新）+ `.claude/settings.json` + `.claude/skills/verify-eval-agent/SKILL.md` + `tests/`。**不触 `src/`**。独立 review `docs/reviews/test-fixes-contract-guard.md` verdict=pass。**本次无 Agent / 状态字段变更**——ARCHITECTURE.md / README 无需同步（CLAUDE.md「护栏」段已前瞻性描述本契约门）。
+
+### 🛡️ 改动
+- **commit 产出契约门（新 PreToolUse hook）**：`.claude/hooks/guard_contract.py`——`git commit` 命令含 `src/` 改动时强制检查 staged 中齐 `docs/specs/` + 测试证据 + `docs/reviews/`，缺则 `exit 2` 拦截；非 `git commit` / 不含 `src/` 即放行（开销极小）。在 `.claude/settings.json` 注册 matcher=Bash。给「特性交付范式」的产出落盘可追溯要求兜底，弥补 verify L4 黑盒门不经 CLI/git 层、解析与流程遵循 bug 会逃过四层验证的缺口。
+- **verify-eval-agent L1 收窄**：`SKILL.md` L1 由全量 `ruff check src/` 改为「只校本次改动的 `src/**/*.py`（tracked 改动 + untracked 新增）」，与 L3 对称 audit 同口径；`changed` 为空走 vacuous-PASS。原因：`src/` 存量 baseline 噪音大，全量扫会把无关存量问题算成回归——L1 本意是「本次没引入静态问题」，不是「清理全仓历史」。
+- **测试修复**（实为修先前的回归，非本批新功能）：
+  - `tests/test_full_analysis.py`：删 `ArchitectureValidationAgent` import + Step 6（该 Agent 在 commit `ad7a926` 已删并入 `QualityCheckAgent`，原 import 让本文件 collection 即 `ImportError`）。`ArchitectureValidationAgent` 在 ARCHITECTURE.md / README / CLAUDE.md 已无残留引用，无需文档同步。
+  - `tests/agents/cicd/test_cicd_agents.py:294`：`tmp_path/"architecture.json"` → `tmp_path/"cicd"/"architecture.json"`，对齐 `quality_check_agent.py` HEAD 实际写入路径（`cicd_dir / "architecture.json"`）。
+- **顺带落盘既有基建**（先前 untracked，被 docs 引用为实证脚本/workflow 编排）：
+  - `.claude/scripts/`：`export_history.py` / `export_transcripts.py` / `render_folded_preview.py` / `render_tooluse_preview.py` / `verify_retry_*.py`（4 个）。被 `docs/pitfalls.md`、`docs/specs/fix-cicd-retry-max-retries-zero.md`、`docs/specs/feature-supplement-fold.md` 引用。
+  - `.claude/workflows/implement-verify-review.wf.js`：CLAUDE.md「触发确定性核心段」已引用的 workflow 编排脚本。
+
+### 🧪 验证
+- L1：本次未动 `src/`，按收窄后口径 vacuous-PASS
+- L2：`pytest tests/agents/cicd/test_cicd_agents.py::TestQualityCheckAgent::test_run_persists_architecture_json` PASSED；`python -c "import tests.test_full_analysis"` OK（无 ImportError）
+- L3：`safe_run` grep 干净（仅 `base_agent.py:272 self.run(state)` safe_run 内部合法 + main_graph.py docstring 文字）；状态契约 OK；本批不触双引擎对称
+- L4：本批无 `src/` 改动，黑盒门 N/A
+- 独立 review：`docs/reviews/test-fixes-contract-guard.md` verdict=pass，0 blockers
+
+### 📌 落盘但未实施（防误判为已完成）
+- `docs/specs/batch2-override-window.md`：**批次2 规划 spec**（1b 删 `SimpleToolUseMonitor` 幽灵链 + 2-retry_hint CICD 对齐 AI + 6-adjacent `cicd_failure_data` 陈旧 bug），合并三项触 `state.py`/`main_graph.py`/`routes.py` 改动到一个 override 窗口。**本批仅落盘 spec + 评审意见处理，未实施任何 src/ 改动**——实施是下一独立 commit（需 `python .claude/hooks/debug_override.py` 开 60min override 窗口）。
+
+### 🟢 review 非阻塞建议（不在本批处理，留作后续）
+- `.claude/.debug-override`（debug_override.py 的 TTL 令牌）未在 `.gitignore`，有误提交风险——建议加入。
+- `guard_contract.py:47` `"test" in f.lower()` 过宽（会匹配 `protest.md` / `latest.md` 等）——建议收紧为 `f.startswith("tests/")` 或 `test_*.py`/`*_test.py` 正则。
+- `guard_contract.py` 仅识别命令字面子串 `"git commit"`，`gh` / 别名 / 其他工具提交会绕过——作护栏可接受，记一笔。
+
+## 2026-08-05 — 批次1 死代码清理（1a + 1c + 3）
+
+> refactor，scope: Agent（`ai_llm_invocation_agent` / `cicd/stage_organization_agent` / `cicd/report_generation_agent` / `ai/orchestrator`）+ test。**不触高风险模块**。走 feature-pipeline refactor 链（`implement-verify-review` workflow：verify 四层全 PASS + code-reviewer pass）。spec `docs/specs/cleanup-dead-code-batch1.md`，review `docs/reviews/cleanup-dead-code-batch1.md`。
+
+### 🧹 改动（-714 行，全为不可达/未引用代码）
+- **1a AI batch 键名错位死代码**：`AILLMBatchAgent` 读 `batch_results` 但 `_execute_batches` 产 `batches` → 提取循环恒空、`ai_item_summary_cards` 恒 `[]`。删死代码提取循环 + selective_batch card 合并；`describe()` outputs 移除 `ai_item_summary_cards`（真 card 由 `AIResultMergingAgent` 重建）。
+- **1c CICD 死代码**：删 `stage_organization_agent.py` 10 个死方法（~400 行正则重组，主路径早返回后不可达）+ `report_generation_agent.py` `SummaryGenerationAgent` 死类（~150 行）+ `tests/test_report_generation.py`（无 test_* 函数）；`cicd_agent.py:13` docstring 改 `CICDSummaryGenerationAgent`。
+- **3 删 `AIOrchestrator._run_fallback`**：6 步核实不可达死代码，违反「禁止绕过 LangGraph」硬约束。`run()` 对齐 `CICDOrchestrator`「禁止回退」模式（LangGraph 不可用时返回 failed error state）。
+
+### 🧪 验证（四层全 PASS）
+- L1：ruff 净减少 lint（删死方法后 `re`/`Optional` 正确移除）；format fail 为仓内既有漂移
+- L2：142 passed（1 pre-existing 失败 `test_run_persists_repaired_trigger_layer`，HEAD 即失败，与本次无关）
+- L3：`safe_run` grep 干净；状态契约 OK；删 `_run_fallback` 消除一处「绕过 LangGraph」违例
+- L4：`graph.invoke` 与 HEAD 字节级一致（零回归）
+- 独立 review：verdict=pass，0 blockers
+
+### 📌 不做的事（排除，防夹带）
+selective_batch 重试 card 丢失（`AIResultMerging` 层，独立项）/ `intelligence_pipeline._run_sequential`（sibling）/ CICD `report_contract` 死字段（#7 范围）/ `SimpleToolUseMonitor` 幽灵链（批次 2）。
+
+## 2026-08-04 — CICD 报告补证段折叠展示（report.html `<details>`）
+
+> spec `docs/specs/feature-supplement-fold.md`，feature，scope `src/evaluator/agents/reporter_agent.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **背景**：fix `52c5b68` 已让 Phase B 补证全量回挂到 `detail_markdown`，但补证长（v52 pytorch 120 workflow、5-9K 字符/块）导致 HTML 报告卡片极长。
+- **修复**：reporter 新增 `_render_detail_with_folded_supplement`，渲染卡片时识别 `**补证内容（Tool Use）**` 标记 split，补证段用 `<details>` 折叠（默认收起、点击展开）；复用现有 `.script-details` 同款 CSS。
+- **范围**：纯渲染层（注入层 `_attach_supplements` / `_md_to_html` / Markdown 报告均不动）。回归测试 `tests/test_supplement_fold.py` 6 用例（含多标记/补证含表格代码块列表/空补证边界）。
+- **效果**：v52 完整渲染 120 个补证 workflow 全折叠，卡片默认只显示静态详情 + 一行折叠 summary。
+
+## 2026-08-04 — CICD retry max_retries=0 早耗尽修复（retry 机制失灵根因）
+
+> spec `docs/specs/fix-cicd-retry-max-retries-zero.md`，bugfix，scope `retry_handling_agent.py` / `reviewer_agent.py` / `state.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **根因**：`state.max_retries`（`Annotated[int, keep_last]`）从未被 cli initial_state 写入 → LangGraph int channel 表现为 0；`retry_handling_agent.py` 与 `reviewer_agent.py:915` 用 `state.get("max_retries", 3)` 读到 0（dict.get 对"键存在、值=0"返回 0 不用 default）→ CICD retry 首次失败 `attempt=1 > 0` 即耗尽（"重试耗尽 (1 次)"）+ reviewer 永远 `0>=0` 强制 pass。**CICD retry 从未真正工作过**（session a27ff88e 搁置两年未解，本 session 用最小图复现闭环）。
+- **修复**：两处改读 `config.max_retries if config and HAS_CONFIG else 3`（对齐 AI 侧 `ai_retry_handling_agent.py:37`）；`state.py:186` max_retries 字段加死字段警示注释防回退。
+- **回归测试**：`tests/test_cicd_retry_max_retries.py`（L1 单测 + L4 图级 retry 循环），3 用例全过。
+
+### ⚠️ 行为变化
+- CICD retry 现真实消耗 `config.max_retries`=3 次配额（**覆盖率类失败 LLM 成本 ×3**），而非此前 1 次即退。属 config 预期行为，非 bug。
+
+## 2026-08-04 — CICD Phase B Tool Use 补证未进入最终报告修复（LLMBatchAgent 丢补证）
+
+> spec `docs/specs/fix-cicd-tooluse-supplement-missing.md`，bugfix，scope `src/evaluator/agents/cicd/llm_invocation_agent.py`。独立 review verdict=pass。
+
+### 🎯 改动
+- **根因**：CICD 拆分 `LLMInvocationAgent → (LLMMultiRoundAgent + LLMBatchAgent)` 时，子类 `LLMBatchAgent.run()`（主图实际调用节点）覆盖了父类 `run()` 但**遗漏迁移 B4 补证回挂逻辑**——Phase B tool use 产出的 `entity_tool_outputs[].incremental_markdown` 被生产却只在展示用 `merged_response` 中拼装，从未进入结构化真相源 `workflow_details_data.workflow_entries[wf].detail_markdown`，渲染端（CI_ARCHITECTURE.md / report.html）只读结构化字段，故补证在最终报告 0 命中。父类 `LLMInvocationAgent.run` 的 B4 内联逻辑虽正确，但该对象（`self.invocation`）是 `orchestrator.py:153` 的孤儿、从未 `add_node`，`run()` 永不执行——属拆分时的回归 bug。
+- **修复**：抽出模块级共享函数 `_attach_supplements_to_workflow_details(wdd, batch_responses)`（与 `_clean_incremental_markdown` / `_extract_batch_workflow_details` 同位，CICD 专属，不放 utils，复用既有清洗函数），遍历**原始** `batch_responses`（含 `entity_tool_outputs`，非已剥离的 `cicd_batch_outputs_data`），按 `name` 匹配 `workflow_entries` 追加「**补证内容（Tool Use）**」段落；接入两个调用点：
+  - `LLMBatchAgent.run`（活跃路径，本次修复的核心）：batch 循环外、填充默认值前调用，补统计日志（命中/未命中/字符数）。
+  - `LLMInvocationAgent.run`（死代码路径）：内联 B4 块替换为函数调用，消除双路径行为分歧，并保留 `test_full_analysis.py:62` 直接调 `run()` 的正确性。
+- **空防御**：`batch_tool_use_enabled=false` 时 response 无 `entity_tool_outputs` 键 → `(resp.get(...) or [])` 与 `batch_responses or []` 双重兜底，不异常。
+- **行为收口**：旧内联在 `cleaned` 为空时仍追加空补证块；新函数 `if not cleaned: continue` 跳过，避免空补证段（`test_cleaned_empty_skipped` 固化）。
+
+### 🧪 验证
+- L1 单测：`tests/test_attach_supplements.py` 12 例全过（name 命中 / 未匹配计 miss / entity_type≠workflow 过滤 / 空 incremental 跳过 / 无 entity_tool_outputs 键不异常 / entity_id 回退命中与 miss / cleaned 空跳过 / chars 统计 / 多 response 聚合 / None/空入参 / 不删 entry 其他字段）
+- L1 静态：ruff 改动前后 errors 数不变（新增 0）
+- 独立 review：`docs/reviews/fix-cicd-tooluse-supplement-missing.md` verdict=pass
+
+### ⚠️ 行为变化
+- 大体量项目（如 pytorch 142 workflow / 125 补证，~15000 行补证）的 `CI_ARCHITECTURE.md` / `report.html` workflow 章节将**显著膨胀**（此前为 0 命中）。首版恢复正确性优先；若实测报告异常大，后续在同方案内补精选/折叠。
+
+### 🔴 不在本次范围
+- 死代码清理（`self.invocation` 孤儿 / `LLMInvocationAgent.run` 标 deprecated）→ 另开 issue。
+- AI 侧无对称 bug（`ai_llm_invocation_agent.py` 是 batch 级 tool use，无 entity 级补证机制）。
+
 ## 2026-07-02 — LangSmith trace 大体积上传导致 zstd OOM 进程崩溃修复
 
 > spec `docs/specs/fix-langsmith-trace-oom.md`，bugfix，scope `src/evaluator/llm/tracing.py`（高风险 `llm/`）+ `.env.example`。独立 review verdict=issues（非阻塞，仅记录 lru_cache 导入顺序脆弱性与 docstring 论述精度建议）。

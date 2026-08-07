@@ -101,14 +101,10 @@ class AIRetryHandlingAgent(BaseAgent):
             "exhausted": exhausted,
         }
 
-        # If retry requested but not exhausted, prepare hint and quota
+        # If retry requested but not exhausted, prepare hint
         ai_retry_hint = None
-        ai_tool_quota = 10
 
         if requested and not exhausted:
-            # 保持配额不变：覆盖率不足通常是 batch 超时或格式问题，减少配额反而更差
-            ai_tool_quota = state.get("ai_tool_quota_per_item", 10)
-
             ai_retry_hint = {
                 "previous_issues": issues or [retry_reason],
                 "previous_warnings": [],
@@ -134,13 +130,9 @@ class AIRetryHandlingAgent(BaseAgent):
                 if trigger_source == "batch_input_incomplete":
                     print(f"  [AIRetry] 原因: batch 输入不完整")
 
-        if requested and not exhausted:
-            print(f"  [AIRetry] 下次配额: {ai_tool_quota}/item (保持不变)")
-
         return {
             **state,
             "ai_retry_result": retry_result,
             "ai_retry_hint": ai_retry_hint,
-            "ai_tool_quota_per_item": ai_tool_quota,
             "ai_retry_count": attempt_count,
         }

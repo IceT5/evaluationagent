@@ -10,7 +10,7 @@
 6. RetryHandlingAgent: 重试处理
 7. StageOrganizationAgent: 阶段组织
 8. ReportGenerationAgent: 报告生成
-9. SummaryGenerationAgent: 摘要生成
+9. CICDSummaryGenerationAgent: 评分与建议
 
 编排流程：
 extract → plan → invoke → merge → check → retry? → organize → report → summary

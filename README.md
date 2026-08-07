@@ -69,6 +69,8 @@ data/                  # 数据目录
 
 **详细架构说明**：见 [ARCHITECTURE.md](./ARCHITECTURE.md)
 
+**架构设计思想与工程方法（价值亮点）**：见 [docs/PROJECT-VALUE.md](./docs/PROJECT-VALUE.md)
+
 **开发指南**：见 [CLAUDE.md](./CLAUDE.md)（Claude Code 自动加载）
 
 ## 安装

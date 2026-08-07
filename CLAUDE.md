@@ -249,5 +249,6 @@ mypy src/              # 类型检查
 - [ARCHITECTURE.md](./ARCHITECTURE.md) - 架构设计 + Agent 全量清单 + 状态字段
 - [README.md](./README.md) - 使用说明 + 配置项
 - [CHANGELOG.md](./CHANGELOG.md) - 更新日志
+- [docs/PROJECT-VALUE.md](./docs/PROJECT-VALUE.md) - 价值亮点（架构设计思想与工程方法）
 - [docs/ROADMAP.md](./docs/ROADMAP.md) - 能力演进路线图（已实现 / 待优化 / 未来演进）
 - [docs/handoff.md](./docs/handoff.md) - 会话交接（活文档，session 起手读）

@@ -183,7 +183,10 @@ class EvaluatorState(TypedDict, total=False):
     retry_count: Annotated[int, keep_last]
     retry_mode: Annotated[Optional[str], keep_last]  # retry/supplement
     retry_issues: Annotated[List[Dict], keep_last]
-    max_retries: Annotated[int, keep_last]  # 最大重试次数
+    # ⚠️ 死字段：业务链路从不写入此字段，恒为 LangGraph channel 初始值（非 config.max_retries）。
+    # 重试上限请读 config.max_retries（见 retry_handling_agent._build_retry_result / reviewer_agent 重试决策），
+    # 勿用 state.get("max_retries")——未赋值 int channel 表现为 0，dict.get 的 default 形同虚设且无报错（历史 bug：CICD retry 首次失败即耗尽）。
+    max_retries: Annotated[int, keep_last]
 
     # ========== CI/CD 重试控制 (兼容字段) ==========
     cicd_retry_mode: Annotated[Optional[str], keep_last]
@@ -241,7 +244,7 @@ class EvaluatorState(TypedDict, total=False):
     ai_report_md: Annotated[Optional[str], keep_last]
     ai_retry_count: Annotated[int, keep_last]
     ai_retry_hint: Annotated[Optional[Dict[str, Any]], keep_last]
-    ai_tool_quota_per_item: Annotated[int, keep_last]
+    cicd_retry_hint: Annotated[Optional[Dict[str, Any]], keep_last]
     ai_reviewer_retry_count: Annotated[int, keep_last]
     ai_quality_check_result: Annotated[Optional[Dict], keep_last]
     ai_structural_features: Annotated[Optional[Dict], keep_last]

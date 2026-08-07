@@ -167,29 +167,15 @@ class AIOrchestrator(BaseAgent):
 
     def run(self, state: Dict[str, Any]) -> Dict[str, Any]:
         """执行 AI 分析子图"""
-        if not HAS_LANGGRAPH:
-            return self._run_fallback(state)
-
-        result = self.graph.invoke(state)
-        return result
-
-    def _run_fallback(self, state: Dict[str, Any]) -> Dict[str, Any]:
-        """LangGraph 不可用时的顺序 fallback"""
-        state = self.data_extraction.safe_run(state)
-        if state.get("ai_strategy") == "skip":
-            return state
-
-        state = self.planning.safe_run(state)
-        state = self.invoke_multi_round.safe_run(state)
-        state = self.multi_round_check.safe_run(state)
-        state = self.batch_input_build.safe_run(state)
-        state = self.invoke_batch.safe_run(state)
-        state = self.merging.safe_run(state)
-        state = self.quality_check.safe_run(state)
-        state = self.stage_organization.safe_run(state)
-        state = self.summary_generation.safe_run(state)
-        state = self.report_generation.safe_run(state)
-        return state
+        if not self.graph:
+            errors = list(state.get("errors") or [])
+            errors.append("AIOrchestrator: LangGraph 不可用，禁止回退到 run_sequential")
+            return {
+                **state,
+                "ai_analysis_summary": {"status": "failed", "item_count": state.get("ai_item_count", 0)},
+                "errors": errors,
+            }
+        return self.graph.invoke(state)
 
     # ─── Route methods ───
 

@@ -11,7 +11,6 @@
 | #2 token 估算 | **做** | 换 tiktoken(cl100k_base) |
 | #3 429 处理 | **做** | agent 层识别 429 / 读 Retry-After / 区分错误类型 |
 | #4 daemon 线程超时 | **缓** | 异步化大改、收益低 |
-| #5 CICD 选择性重试 | **需设计** | 走 feature-pipeline 细化 retry 路由 + state 重入 |
 | #6 AI 契约网关 | **不做** | 单补字段无消费，要做得整套对齐 |
 | #7 AI 报告契约 | **缓** | AI 报告结构稳定前不急 |
 | #8 AI tool 超时 | **做** | 统一为 batch_tool_use_timeout |
@@ -22,7 +21,6 @@
 - **确认实施（5 项）**：#2 #3 #8 #9 #10
   - ✅ #8/#9/#10 已提交（`f4af4f1`，轻量路径）
   - ✅ #2/#3 已实施（2026-07-01，完整 feature-pipeline，见 CHANGELOG 2026-07-01）
-- **待启动**：#5（需设计）。
 - **不做 / 缓**：#1 #4 #6 #7 #11。
 
 
@@ -54,14 +52,7 @@
 
 ## 二、CICD / AI 对齐债（镜像设计的未对齐项）
 
-> 背景：CICD/AI 曾按"镜像设计"构想，AI 较晚建。但 **2026-08-03 全阶段代码核查证实双引擎非对称镜像**——core 内多处**双向**不对齐（有些 CICD 更好、有些 AI 更好）。**完整的双引擎差异对照见 [ROADMAP §五](./ROADMAP.md) 与 [ARCHITECTURE §3.7](../ARCHITECTURE.md)**；本节仅保留 LLM 编排机制相关的 #5/#6/#7。
-
-### 5. CICD 重试边未真正"选择性"
-- **现象**：`cicd_retry_result` 定义了 5 种 retry_mode（rerun_multi_round/reassemble/rerun_batch/rerender_report/...）并记录 `retry_entry_stage`，但子图重试边**总是回到 `invoke_multi_round`**，选择性语义未生效。
-- **证据**：`src/evaluator/agents/cicd/orchestrator.py:236-240`（retry 边）vs `retry_handling_agent.py:123-169`（mode 定义）
-- **影响**：CICD 任何失败都从头重跑多轮，而 AI 已实现 `selective_batch`（只补缺失 item）。CICD 重试成本高。
-- **候选方案**：CICD 对齐 AI 的选择性重试——按 `retry_entry_stage` 跳到对应节点（reassemble 只重组、rerun_batch 只重跑分批）。
-- **范围澄清（2026-08-03 复核）**：`retry_handling_agent._build_retry_result` 已计算 `retry_entry_stage`（multi_round / assembly / batch_execute / report_generation）+ `retry_mode`；且 MultiRoundCheck 失败的 retry 触发**已通过 `validation_result.needs_retry` 桥接工作**（`multi_round_check_agent.py:76-89` 写桥接字段 → `retry_handling_agent.py:130-145` 消费），**非本项缺口**（详见 `docs/specs/fix-cicd-retry-multi-round-blindspot.md` 复核注）。本项（#5）**真正缺口**是子图内 `_route_after_retry`（`orchestrator.py:317-324`）只消费 `requested/exhausted`、总回 `invoke_multi_round`，**不消费 `retry_entry_stage`**——故 reassemble / rerun_batch / rerender_report 等粒度路由在子图内不生效，batch-only 失败也会重跑全 5 轮多轮。
+> 背景：CICD/AI 曾按"镜像设计"构想，AI 较晚建。但 **2026-08-03 全阶段代码核查证实双引擎非对称镜像**——core 内多处**双向**不对齐（有些 CICD 更好、有些 AI 更好）。**完整的双引擎差异对照见 [ROADMAP §五](./ROADMAP.md) 与 [ARCHITECTURE §3.7](../ARCHITECTURE.md)**；本节仅保留 LLM 编排机制相关的 #6/#7。
 
 ### 6. AI 契约网关轻量
 - **现象**：AI 的 `AIBatchInputBuildAgent` 只做存在性校验，**没有**强制 `allow_implicit_conversation_state=False`（CICD 有）。
@@ -106,5 +97,5 @@
 ## 讨论优先级建议（供参考，待定）
 
 - **高价值**：#1（历史压缩）、#2（token 估算）—— 直接影响中文/大项目准确性。
-- **中价值**：#5（CICD 选择性重试）、#3（429）、#9（死代码清理）。
+- **中价值**：#3（429）、#9（死代码清理）。
 - **低风险清理**：#6/#7/#8/#10（对齐债，多为小改动）、#4（超时，改动较大）。

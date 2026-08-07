@@ -13,11 +13,22 @@ description: >-
 逐层跑，**任意层不过即 FAIL 并列出失败项**。最后给四层 PASS/FAIL 总表。
 
 ## L1 静态
+
+**只校本次改动的 `src/**/*.py`**（含未跟踪新文件）。`src/` 有大量历史 baseline 噪音，全量扫会把与本次无关的存量问题算成回归——L1 的本意是"本次改动没引入静态问题"，不是"清理全仓历史"。
+```bash
+# 取本次改动的 src/ 下 .py 文件（tracked 改动 + untracked 新增），与 L3 对称 audit 同口径
+changed=$( { git -C "${CLAUDE_PROJECT_DIR}" diff --name-only HEAD; \
+             git -C "${CLAUDE_PROJECT_DIR}" ls-files --others --exclude-standard; } \
+           | grep '^src/.*\.py$' | sort -u )
 ```
-ruff check src/           # 必跑
-ruff format --check src/   # 必跑
-mypy src/                  # 可选：仅当 mypy 已安装；未装则跳过，不作硬门（dev 依赖只有 pytest+ruff）
-```
+- `changed` 为空 ⟹ **L1 vacuous-PASS**（本次未动 `src/`，没有静态回归可言）。
+- 非空 ⟹
+  ```
+  ruff check $changed           # 必跑
+  ruff format --check $changed  # 必跑
+  mypy $changed                 # 可选：仅当 mypy 已安装；未装则跳过，不作硬门（dev 依赖只有 pytest+ruff）
+  ```
+历史 baseline 清理是独立议题，不在本门校验范围内。
 
 ## L2 单测
 ```

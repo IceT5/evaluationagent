@@ -9,6 +9,15 @@
             "command": "python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_high_risk.py\""
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard_contract.py\""
+          }
+        ]
       }
     ]
   }
